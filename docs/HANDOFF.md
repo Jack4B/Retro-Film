@@ -16,9 +16,9 @@ Nowe wpisy na górze. Szablon:
 - Zrobione (UI): „Auto” i „Przygotuj pod film” w jednym rzędzie; dwukrotne dotknięcie nazwy zeruje suwak (TalkBack: akcja); suwaki ± od środka; przy przeciąganiu szuflada znika, zdjęcie rośnie, a podgląd odświeża się po zatrzymaniu palca; przytrzymanie zdjęcia pokazuje oryginał; kropka przy zmienionych grupach; „Kolory” → „Odcienie (HSL)”; w arkuszu zapisu rozmiar i jakość na wierzchu, reszta pod „Więcej ustawień pliku”; miniatury zdjęć w pasku serii, w jednym rzędzie z zakresem
 - Zrobione (algorytmy): odszumianie jasności NLM; ochrona skóry z barwy (`SkinMask`) obok wykrywacza twarzy; światła dochodzą do bieli bez zmiany odcienia (`HighlightRollOff`); dehaze bez zafarbu od nieba i bez psucia jasnych płaszczyzn
 - PR / gałąź: `ccr-0dd79b3e-ffwulp` → `test`
-- Pomiar (raport jakości, 9 zdjęć, wobec `main`): dehaze na sztucznej mgle bez straty na 8 zdjęciach, −0,2 dB na 1 i +2,3 dB na pochmurnej plaży; NLM wobec filtra prowadzonego w jego najlepszym ustawieniu: +0,7…+2,7 dB przy σ 10 (biały pies +0,3), przy σ 5 od −0,2 do +1,2 dB
+- Pomiar (raport jakości, 9 zdjęć, wobec `main`): dehaze na sztucznej mgle bez straty na 8 zdjęciach, −0,5 dB na 1 i +2,3 dB na pochmurnej plaży; NLM wobec filtra prowadzonego w jego najlepszym ustawieniu: +0,7…+2,7 dB przy σ 10 (biały pies +0,3), przy σ 5 od −0,2 do +1,2 dB
 - Otwarte / P2: `SliderRegressionTest` na `portrait_stadium` przekracza próg przycięć (biele −100%: +0,60%, czernie +100%: +0,52%, próg 0,5%), tak samo na `main`; nic nie oceniano na telefonie ani na zdjęciach nocnych, z profilu i o zachodzie; σ szumu jedna dla całego zdjęcia; w układzie poziomym panel nie znika przy przeciąganiu; P2 z wpisu 1.2.0 bez zmian
-- Następny krok: decyzja Jack4B o scaleniu i wydaniu 1.3.0
+- Następny krok: 1.3.0 wydane z `test` (PR #156); ocena na telefonie, decyzja o `test` → `main`
 
 ## 2026-12-23 – Claude (przegląd, aktualizacje w aplikacji, ustawienia w grupach; 1.2.0)
 - Faza: zlecenie Jack4B: przegląd kodu i UI/UX, optymalizacja, aktualizacja z poziomu aplikacji, krótsze Ustawienia
