@@ -94,6 +94,8 @@ class StockPhotoQualityTest {
         if (lumaDrift > MAX_LUMA_DRIFT) failures += "$name: odszumianie zmienia jasność (${f1(lumaDrift)})"
         tiles += listOf(bitmap(noisy, src.width, src.height), bitmap(denoised, src.width, src.height))
 
+        reportLumaDenoise(name, px, src.width, src.height)
+
         val saturated = AdjustmentsApplier.apply(src, Adjustments(saturation = 0.6f))
         val warm = AdjustmentsApplier.apply(src, Adjustments(temperature = 0.4f))
         val look = AdjustmentsApplier.apply(
@@ -104,6 +106,37 @@ class StockPhotoQualityTest {
         checkColour(name, src, saturated, warm, look)
         out?.let { sheet(tiles, it.resolve("$name.png")) }
         report.appendLine()
+    }
+
+    /** A/B: NLM wobec dawnego filtra prowadzonego na tym samym szumie; każda metoda w swojej najlepszej sile. */
+    private fun reportLumaDenoise(name: String, px: IntArray, w: Int, h: Int) {
+        val clean = SharpenPlanner.lumaOf(px)
+        val rnd = java.util.Random(5)
+        for (sigma in listOf(5f, 10f)) {
+            val noisy = FloatArray(clean.size) { (clean[it] + rnd.nextGaussian().toFloat() * sigma).coerceIn(0f, 255f) }
+            val measured = SharpenPlanner.noiseSigma(noisy, w, h)
+            val start = System.nanoTime()
+            val nlm = listOf(0.25f, 0.5f, 0.75f, 1f).map {
+                lumaPsnr(clean, LumaDenoise.smooth(noisy, w, h, LumaDenoise.Plan(measured, it)))
+            }
+            val ms = (System.nanoTime() - start) / 4_000_000
+            val radius = maxOf(2, maxOf(w, h) / 1500)
+            val guided = listOf(0.7f, 1.4f, 2.1f, 2.8f, 3.5f).map {
+                val eps = measured * it * measured * it
+                lumaPsnr(clean, GuidedFilter.filter(noisy, noisy, w, h, radius, eps))
+            }
+            report.appendLine(
+                "- Odszumianie jasności, σ $sigma (zmierzone ${f1(measured.toDouble())}): bez " +
+                    "${f1(lumaPsnr(clean, noisy))} dB, filtr prowadzony ${f1(guided.max())} dB, NLM " +
+                    "${nlm.joinToString("/") { f1(it) }} dB (siła 25/50/75/100%), $ms ms na wątek"
+            )
+            if (nlm.max() < guided.max()) failures += "$name: NLM gorszy od filtra prowadzonego przy σ $sigma"
+        }
+    }
+
+    private fun lumaPsnr(a: FloatArray, b: FloatArray): Double {
+        val se = a.indices.sumOf { ((a[it] - b[it]) * (a[it] - b[it])).toDouble() }
+        return 10 * kotlin.math.log10(255.0 * 255.0 / (se / a.size))
     }
 
     private fun checkTone(name: String, orig: IntArray, shadows: IntArray, highlights: IntArray) {

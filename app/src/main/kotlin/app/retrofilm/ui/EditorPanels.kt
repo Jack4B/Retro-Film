@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import app.retrofilm.R
 import app.retrofilm.core.frame.FrameAspect
 import app.retrofilm.core.frame.FrameGeometry
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -268,26 +269,14 @@ internal fun FilmTile(
 
 @Composable
 private fun StrengthSlider(state: MainState) {
-    var drag by remember(state.intensity) { mutableFloatStateOf(state.intensity) }
-    val pct = (drag * PERCENT).roundToInt()
-    val cd = stringResource(R.string.film_strength_cd)
-    val value = stringResource(R.string.film_strength_percent, pct)
-    Column(Modifier.padding(horizontal = SidePad)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.film_strength), modifier = Modifier.weight(1f))
-            Text(value, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        }
-        Slider(
-            value = drag,
-            onValueChange = { drag = it },
-            onValueChangeFinished = { state.intensity = drag },
-            enabled = state.film != IDENTITY_ID,
-            modifier = Modifier.heightIn(min = MinTouch).semantics {
-                contentDescription = cd
-                stateDescription = value
-            }
-        )
-    }
+    AdjustSlider(
+        label = stringResource(R.string.film_strength),
+        value = state.intensity,
+        display = { "%d%%".format(Locale.forLanguageTag("pl"), (it * PERCENT).roundToInt()) },
+        range = 0f..1f,
+        default = 1f,
+        enabled = state.film != IDENTITY_ID
+    ) { state.intensity = it }
 }
 
 /** Zakładka Ramka: przełącznik, proporcje, grubość i podpis; podgląd na żywo nad panelem. */

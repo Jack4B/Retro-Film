@@ -2,6 +2,7 @@ package app.retrofilm.pipeline
 
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * Usuwanie zamglenia metodą „dark channel prior” (He, Sun, Tang 2009) z udoskonaleniem mapy transmisji
@@ -35,6 +36,14 @@ internal object Dehaze {
     private const val LUMA_G = 0.7152f
     private const val LUMA_B = 0.0722f
     private const val HALF = 0.5f
+
+    /** Światło atmosferyczne jest prawie szare: najsłabszy kanał nie spada poniżej tej części najsilniejszego. */
+    private const val AIR_NEUTRAL = 0.9f
+    private const val BRIGHT_FROM = 0.75f
+    private const val BRIGHT_TO = 0.95f
+    private const val FLAT_DIV = 80
+    private const val FLAT_FULL = 0.012f
+    private const val FLAT_NONE = 0.04f
     private const val SKY_FROM = 0.9f
     private const val SKY_TO = 1.0f
     private const val SKY_MIX_A = 3f
@@ -51,7 +60,7 @@ internal object Dehaze {
     fun plan(chan: Array<FloatArray>, low: Lowres, amount: Float): Plan {
         val airlight = airlight(chan, low)
         val t = transmission(chan, airlight, low, amount.coerceAtMost(1f))
-        protectSky(chan, airlight, t)
+        protectSky(chan, airlight, t, low)
         return Plan(low, airlight, t)
     }
 
@@ -99,7 +108,7 @@ internal object Dehaze {
         val chan = low.downRgb(px)
         val airlight = airlight(chan, low)
         val t = transmission(chan, airlight, low, amount.coerceAtMost(1f))
-        protectSky(chan, airlight, t)
+        protectSky(chan, airlight, t, low)
         val before = meanLuma(px)
         Parallel.rows(height, ROWS) { y0, y1 ->
             for (y in y0 until y1) {
@@ -119,14 +128,46 @@ internal object Dehaze {
 
     /**
      * Niebo i inne obszary prawie równe świetle atmosferycznemu mają ciemny kanał wysoki i wyglądałyby jak gęsta mgła
-     * (przesadna korekta, szara plama, szum). Tam transmisja jest cofana ku 1.
+     * (przesadna korekta, szara plama, szum). Tam transmisja jest cofana ku 1. To samo dotyczy jasnych płaszczyzn bez
+     * faktury (gładkie niebo dalej od słońca, ściana, śnieg): nie ma w nich detalu do odzyskania, a ciemny kanał nie
+     * odróżnia ich od mgły. Zamglony krajobraz ma krawędzie, więc nadal jest odmgławiany.
      */
-    private fun protectSky(chan: Array<FloatArray>, a: FloatArray, t: FloatArray) {
+    private fun protectSky(chan: Array<FloatArray>, a: FloatArray, t: FloatArray, low: Lowres) {
+        val ratio = FloatArray(t.size) { min(chan[0][it] / a[0], min(chan[1][it] / a[1], chan[2][it] / a[2])) }
+        val plane = brightPlanes(chan, a.max(), low)
         for (i in t.indices) {
-            val ratio = min(chan[0][i] / a[0], min(chan[1][i] / a[1], chan[2][i] / a[2]))
-            val w = ((ratio - SKY_FROM) / (SKY_TO - SKY_FROM)).coerceIn(0f, 1f)
-            t[i] += (1f - t[i]) * w * w * (SKY_MIX_A - SKY_MIX_B * w)
+            val w = max(smoothstep(SKY_FROM, SKY_TO, ratio[i]), plane[i])
+            t[i] += (1f - t[i]) * w
         }
+    }
+
+    /**
+     * Waga jasnych płaszczyzn 0..1: bez faktury i jasne względem najsilniejszego kanału światła atmosferycznego
+     * [air] (najsilniejszy, bo w błękitnym niebie pozostałe są ciemne), z krawędziami obrazu.
+     */
+    private fun brightPlanes(chan: Array<FloatArray>, air: Float, low: Lowres): FloatArray {
+        val y = luma01(chan)
+        val r = max(2, max(low.w, low.h) / FLAT_DIV)
+        val mean = GuidedFilter.boxMean(y, low.w, low.h, r)
+        val square = GuidedFilter.boxMean(FloatArray(y.size) { y[it] * y[it] }, low.w, low.h, r)
+        val raw = FloatArray(y.size) {
+            val deviation = sqrt(max(0f, square[it] - mean[it] * mean[it]))
+            val bright = max(chan[0][it], max(chan[1][it], chan[2][it])) / air
+            smoothstep(BRIGHT_FROM, BRIGHT_TO, bright) * (1f - smoothstep(FLAT_FULL, FLAT_NONE, deviation))
+        }
+        val smooth = GuidedFilter.filter(y, raw, low.w, low.h, guideRadius(low), EPS)
+        return FloatArray(y.size) { smooth[it].coerceIn(0f, 1f) }
+    }
+
+    private fun luma01(chan: Array<FloatArray>) = FloatArray(chan[0].size) {
+        (LUMA_R * chan[0][it] + LUMA_G * chan[1][it] + LUMA_B * chan[2][it]) / BYTE_MAX
+    }
+
+    private fun guideRadius(low: Lowres): Int = max(2, max(low.w, low.h) / GUIDE_DIV)
+
+    private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+        val s = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        return s * s * (SKY_MIX_A - SKY_MIX_B * s)
     }
 
     private fun meanLuma(px: IntArray): Float {
@@ -166,13 +207,19 @@ internal object Dehaze {
 
     private fun restore(v: Float, a: Float, t: Float): Int = ((v - a) / t + a + HALF).toInt().coerceIn(0, MASK)
 
-    /** Światło atmosferyczne A: średni kolor pikseli z górnych 0,1% ciemnego kanału, nie ciemniejszy niż [A_MIN]. */
+    /**
+     * Światło atmosferyczne A: średni kolor pikseli z górnych 0,1% ciemnego kanału, nie ciemniejszy niż [A_MIN] i
+     * prawie szary ([AIR_NEUTRAL]). Gdy trafi w czyste błękitne niebo albo zachód słońca, odejmowanie nasyconego A
+     * barwiłoby resztę zdjęcia na kolor dopełniający (żółte cienie, niebieska ziemia).
+     */
     private fun airlight(chan: Array<FloatArray>, low: Lowres): FloatArray {
         val n = low.w * low.h
         val dark = darkChannel(chan, low, FloatArray(CHANNELS) { BYTE_MAX })
         val take = max(1, (n * TOP_FRACTION).toInt())
         val order = brightest(dark, take)
-        return FloatArray(CHANNELS) { k -> max(A_MIN, order.map { chan[k][it] }.average().toFloat()) }
+        val mean = FloatArray(CHANNELS) { k -> order.map { chan[k][it] }.average().toFloat() }
+        val floor = max(A_MIN, AIR_NEUTRAL * mean.max())
+        return FloatArray(CHANNELS) { k -> max(floor, mean[k]) }
     }
 
     /** Indeksy [take] największych wartości [v] (remisy: mniejszy indeks pierwszy), bez sortowania wszystkich. */
@@ -198,11 +245,7 @@ internal object Dehaze {
     private fun transmission(chan: Array<FloatArray>, a: FloatArray, low: Lowres, amount: Float): FloatArray {
         val dark = darkChannel(chan, low, a)
         val raw = FloatArray(dark.size) { 1f - OMEGA * amount * dark[it] }
-        val guide = FloatArray(dark.size) {
-            (LUMA_R * chan[0][it] + LUMA_G * chan[1][it] + LUMA_B * chan[2][it]) / BYTE_MAX
-        }
-        val r = max(2, max(low.w, low.h) / GUIDE_DIV)
-        return GuidedFilter.filter(guide, raw, low.w, low.h, r, EPS)
+        return GuidedFilter.filter(luma01(chan), raw, low.w, low.h, guideRadius(low), EPS)
     }
 
     private fun minFilter(src: FloatArray, w: Int, h: Int, r: Int): FloatArray {

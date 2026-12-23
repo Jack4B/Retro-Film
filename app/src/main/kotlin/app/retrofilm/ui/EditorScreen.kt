@@ -1,5 +1,6 @@
 package app.retrofilm.ui
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -70,6 +71,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.retrofilm.R
 import app.retrofilm.core.frame.SignatureFitStatus
@@ -164,8 +166,7 @@ fun EditorScreen(
                 var sheetPx by remember { mutableIntStateOf(0) }
                 val bottom = with(LocalDensity.current) { sheetPx.toDp() }
                 Box(Modifier.fillMaxSize()) {
-                    val previewModifier = Modifier.fillMaxSize().padding(bottom = bottom)
-                    PreviewPane(state, showBefore, preview, previewModifier)
+                    PreviewPane(state, showBefore, preview, Modifier.fillMaxSize(), bottom)
                     EditorSheet(
                         state,
                         tab,
@@ -267,9 +268,21 @@ private fun RowScope.EditorActions(
 
 @Composable
 @Suppress("LongMethod", "CyclomaticComplexMethod") // układ i gesty podglądu, bez logiki
-private fun PreviewPane(state: MainState, showBefore: Boolean, mode: PreviewMode, modifier: Modifier) {
+private fun PreviewPane(
+    state: MainState,
+    beforeOn: Boolean,
+    mode: PreviewMode,
+    modifier: Modifier,
+    sheetHeight: Dp = 0.dp
+) {
     val cropMode = mode.crop
     val zoom = remember { ZoomState() }
+    var held by remember { mutableStateOf(false) }
+    val showBefore = beforeOn || held
+    val sliding = state.sliderFocus.text
+    // przeciągany suwak: zdjęcie bierze miejsce szuflady (powiększone zostaje, żeby kadr nie uciekł)
+    val full = sliding != null && zoom.scale <= ZOOM_READOUT_MIN
+    val grown by animateFloatAsState(if (full) 1f else 0f, label = "zdjęcie")
     var showInfo by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.photo, cropMode) { zoom.reset() }
     LaunchedEffect(zoom.isDetailed) { state.updateDetail(zoom.isDetailed) }
@@ -291,9 +304,10 @@ private fun PreviewPane(state: MainState, showBefore: Boolean, mode: PreviewMode
     val previous = stringResource(R.string.photos_previous_cd)
     Box(
         modifier
+            .padding(bottom = sheetHeight * (1f - grown))
             .clipToBounds()
             .onSizeChanged { zoom.size = it }
-            .photoSeries(series, { canSwipe(cropMode, zoom) }, mode.onStep, next, previous)
+            .photoSeries(series, { canSwipe(cropMode, zoom) && !held }, mode.onStep, next, previous)
             .pointerInput(cropMode) {
                 detectTransformGestures { centroid, pan, z, _ ->
                     if (cropMode) dragCrop(state, shownNow, size, pan, z) else zoom.transform(centroid, pan, z)
@@ -301,6 +315,12 @@ private fun PreviewPane(state: MainState, showBefore: Boolean, mode: PreviewMode
             }
             .pointerInput(cropMode) {
                 detectTapGestures(
+                    onPress = {
+                        tryAwaitRelease()
+                        held = false
+                    },
+                    // przytrzymanie = oryginał; w kadrowaniu palec przesuwa kadr
+                    onLongPress = { if (!cropMode) held = true },
                     onDoubleTap = {
                         if (cropMode) {
                             state.updateGeometry(state.geometry.copy(zoom = 1f, panX = 0f, panY = 0f))
@@ -332,6 +352,9 @@ private fun PreviewPane(state: MainState, showBefore: Boolean, mode: PreviewMode
         if (shown != null) PreviewInfo(state, shown.width, shown.height, zoom, showInfo) { showInfo = !showInfo }
         LoadingIndicator(shown == null || state.busy, state.loadingRaw)
         PreviewBadges(state, showBefore)
+        if (sliding != null) {
+            Badge(sliding, Modifier.align(Alignment.TopCenter).testTag("slider-value"))
+        }
         if (mode.filmActions && shown != null) {
             FilmActions(state, mode.onOpenLibrary, Modifier.align(Alignment.TopEnd).padding(top = MinTouch))
         }

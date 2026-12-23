@@ -107,7 +107,8 @@ private fun WindowSliders(state: MainState) {
         label = stringResource(R.string.crop_zoom),
         value = g.zoom,
         display = { "%.1f×".format(Locale.forLanguageTag("pl"), it) },
-        range = 1f..Geometry.MAX_ZOOM
+        range = 1f..Geometry.MAX_ZOOM,
+        default = 1f
     ) { state.updateGeometry(g.copy(zoom = it)) }
     AdjustSlider(
         label = stringResource(R.string.crop_pan_x),
