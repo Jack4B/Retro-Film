@@ -66,3 +66,12 @@ Suwaki **Ziarno** i **Rozmiar ziarna** (zakładka Wykończenie → Klisza):
 - Warianty LUT `+`/`++` dziedziczą ziarno rodzica. B&W: tylko jasność. Instant: duże miękkie chmury barwnika.
 
 Pełna tabela emulsji, mostki RMS/PGI/Fuji ×1,8 i testy: [ZIARNO.md](ZIARNO.md).
+
+## Edytor: gesty i suwaki (1.3.0)
+
+- **Suwak**: zakres ± wypełnia się od środka. Dwukrotne dotknięcie nazwy przywraca wartość domyślną (TalkBack: akcja „Przywróć wartość domyślną”).
+- **Przeciąganie suwaka** (układ pionowy): szuflada znika, zostaje zdjęcie i wartość; podgląd odświeża się, gdy palec się zatrzyma, a całe przeciągnięcie to jeden krok „Cofnij”. Powiększone zdjęcie zostaje na miejscu.
+- **Przytrzymanie zdjęcia** pokazuje oryginał (poza zakładką Kadr); przycisk „Przed” działa jak dotąd.
+- **Kropka** przy grupie = coś w niej zmieniono.
+- **Seria**: przełącznik zakresu i miniatury oryginałów w jednym rzędzie; numer i „✎” są na miniaturze.
+- **Zapis**: format, chroma, przestrzeń barw i EXIF są pod „Więcej ustawień pliku”; zwinięty wiersz pokazuje, co wybrano.

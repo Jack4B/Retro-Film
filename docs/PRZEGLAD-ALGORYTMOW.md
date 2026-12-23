@@ -123,11 +123,11 @@ kolejność korekty → film → wykończenie, straż regresji suwaków na CI, z
 
 **Nadal otwarte (kolejność wg wartości dla JPEG z telefonów):**
 
-1. Odszumianie jasności: nadal wygładzanie filtrem prowadzonym, najsłabszy moduł; B3 (DQT + NLM) odłożone, bo na JPEG
-   z telefonów zysk znikomy.
+1. Odszumianie jasności: od 1.3.0 NLM zamiast filtra prowadzonego; brak σ zależnej od jasności i obsługi szumu
+   gruboziarnistego (plamy po odszumianiu w telefonie).
 2. Maski: tylko liniowa i radialna; brak pędzla oraz masek luminancji i koloru.
 3. Film w pełnej precyzji: LUT trójliniowy 8-bit (tetrahedralny jest w kodzie, ale nie domyślny), brak LUT 16-bit.
-4. Shoulder filmic/AgX (odbarwianie przepaleń do bieli), zmiana rozmiaru w świetle liniowym, szeroki gamut jako
+4. Pełna krzywa filmic/AgX (odbarwianie przepaleń przy stałym odcieniu jest od 1.3.0), zmiana rozmiaru w świetle liniowym, szeroki gamut jako
    przestrzeń robocza, dehaze z haze-lines, Auto WB Grey-Edge.
 5. Ziarno: model Boolean (Newson 2017) za drogi na telefonie; ziarno zależne od ostrości i parametry z metadanych
    filmu to możliwe dalsze kroki.
@@ -219,13 +219,13 @@ przy −100% pozwoli wybrać między: wzmocnieniem struktury, barwy, ochroną pr
 |---|---|---|---|---|---|
 | 1 | **Światła/cienie v5**: rozkład logarytmiczny 3-warstwowy, wzmocnienie detalu ~ suwak, chroma w światłach, ochrona prześwietleń, sterowanie szumem w cieniach | światła wyraźnie lepsze (kontrast, barwa) | 1 PR | niskie (testy metryk + zestawienia przed/po) | ✅ 1.0.5 (B1) |
 | 2 | Suwak **Tekstura** (skala drobna), **Biele/Czernie**, skala średnia osobno | pełny zestaw jak w programach pro | 1 PR | niskie | ✅ 1.0.5 (B2: Tekstura, Biele, Czernie; warstwa średnia w `ToneMask`) |
-| 3 | Shoulder **filmic/AgX**: odbarwianie do bieli zachowujące odcień, obejmuje kolano ekspozycji | mniej „plastikowych” przepaleń | 1 PR | średnie (zmiana wyglądu) | ❌ niewdrożone (opcja estetyczna, niski priorytet) |
+| 3 | Shoulder **filmic/AgX**: odbarwianie do bieli zachowujące odcień, obejmuje kolano ekspozycji | mniej „plastikowych” przepaleń | 1 PR | średnie (zmiana wyglądu) | ✅ 1.3.0 w części: `HighlightRollOff` (stały odcień i odbarwianie do bieli w kolanie ekspozycji); pełna krzywa filmic/AgX nie |
 | 4 | Film w potoku float: LUT tetrahedralny, LUT 16-bit/float, dither przed pierwszą kwantyzacją | mniej pasmowania w niebie (potwierdzone w literaturze SMPTE) | 2 PR | średnie (wydajność GPU) | 🟡 film po korektach i odbandowanie (A1, A2); LUT tetrahedralny/16-bit nadal nie domyślny |
 | 5 | Przestrzeń robocza szeroki gamut (P3) | pełne kolory z telefonu | 2 PR | średnie | 🟡 mapowanie gamutowe P3 → sRGB (A4); szeroki gamut jako przestrzeń robocza nie |
 | 6 | Zmiana rozmiaru w świetle liniowym | poprawne drobne detale | 1 PR | niskie | ❌ niewdrożone |
-| 7 | **Odszumianie jasności**: model szumu zależny od sygnału (Poisson–Gaussa: σ²(y) = a·y + b), lokalne σ, NLM-lite lub falki ze stabilizacją wariancji (GAT) | ostatni słaby moduł | 2–3 PR | średnie (czas) | ❌ odłożone (B3: niski zysk na JPEG z telefonów) |
+| 7 | **Odszumianie jasności**: model szumu zależny od sygnału (Poisson–Gaussa: σ²(y) = a·y + b), lokalne σ, NLM-lite lub falki ze stabilizacją wariancji (GAT) | ostatni słaby moduł | 2–3 PR | średnie (czas) | 🟡 1.3.0: NLM z σ zmierzoną na zdjęciu; model σ zależny od jasności nie |
 | 8 | Maski: luminancja, zakres koloru, pędzel z krawędzią z filtru prowadzonego | najczęściej używane narzędzie pro | 2 PR | niskie | ❌ niewdrożone |
-| 9 | Dehaze: A z regionu nieba, opcjonalnie haze-lines | dehaze na niebie i bieli | 1–2 PR | średnie | 🟡 ochrona nieba i kompensacja jasności są; haze-lines nie |
+| 9 | Dehaze: A z regionu nieba, opcjonalnie haze-lines | dehaze na niebie i bieli | 1–2 PR | średnie | 🟡 1.3.0: prawie szare A i ochrona jasnych płaszczyzn bez faktury; haze-lines nie |
 | 10 | Ziarno: parametry z metadanych filmu, opcjonalny model Boolean | autentyczność | 2 PR | niskie | 🟢 profile emulsji z kart (S, [ZIARNO.md](ZIARNO.md)); 🟡 model Boolean nadal odłożony |
 | 11 | Auto WB Grey-Edge, Auto-tone z krzywą S ważoną twarzami | lepsze „Auto” | 1 PR | niskie | 🟡 Auto ze sceną (skóra, niebo) jest; Grey-Edge nie wdrożony |
 
@@ -359,6 +359,15 @@ bierzemy tylko idee):
 - Yang i in., *AdaInt* (CVPR 2022): https://openaccess.thecvf.com/content/CVPR2022/papers/Yang_AdaInt_Learning_Adaptive_Intervals_for_3D_Lookup_Tables_on_Real-Time_CVPR_2022_paper.pdf; Yang i in., *SepLUT* (ECCV 2022): https://arxiv.org/pdf/2207.08351
 - *Lightweight network towards real-time image denoising on mobile devices* (MFDNet): https://arxiv.org/pdf/2211.04687
 - Ottosson, *A perceptual color space for image processing* (OKLab, 2020); Mertens, Kautz, Van Reeth, *Exposure Fusion* (2007); van de Weijer i in., *Edge-Based Color Constancy* (2007).
+
+- Froment, *Parameter-Free Fast Pixelwise Non-Local Means Denoising* (IPOL 2014; nasza odmiana NLM jest napisana od
+  zera z opisu, bez kodu autora): https://www.ipol.im/pub/art/2014/120/
+- Meng i in., *Efficient Image Dehazing with Boundary Constraint and Contextual Regularization* (ICCV 2013; dlaczego
+  DCP zawodzi na jasnym niebie):
+  https://openaccess.thecvf.com/content_iccv_2013/papers/Meng_Efficient_Image_Dehazing_2013_ICCV_paper.pdf
+- darktable, moduł *filmic rgb* i zachowanie koloru w krzywych (krzywa na każdym kanale osobno zmienia odcień):
+  https://docs.darktable.org/usermanual/5.6/en/darkroom/processing-modules/curves/
+- Chai, Ngan, *Face Segmentation Using Skin-Color Map in Videophone Applications* (IEEE TCSVT 1999; skupisko CbCr).
 
 ## 5. Ograniczenia tego przeglądu
 

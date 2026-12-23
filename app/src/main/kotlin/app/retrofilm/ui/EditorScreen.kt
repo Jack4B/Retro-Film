@@ -284,7 +284,10 @@ private fun PreviewPane(
     val full = sliding != null && zoom.scale <= ZOOM_READOUT_MIN
     val grown by animateFloatAsState(if (full) 1f else 0f, label = "zdjęcie")
     var showInfo by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(state.photo, cropMode) { zoom.reset() }
+    LaunchedEffect(state.photo, cropMode) {
+        zoom.reset()
+        held = false
+    }
     LaunchedEffect(zoom.isDetailed) { state.updateDetail(zoom.isDetailed) }
     LaunchedEffect(zoom.scale, zoom.offset, zoom.size, zoom.isDetailed) {
         if (!zoom.isDetailed || zoom.size.width <= 0) return@LaunchedEffect
