@@ -20,8 +20,8 @@ internal object LumaDenoise {
     private const val PATCH = 2
     private const val PATCH_SIDE = 2 * PATCH + 1
     private const val PATCH_AREA = PATCH_SIDE * PATCH_SIDE
-    private const val K_MIN = 0.5f
-    private const val K_SPAN = 0.7f
+    private const val K_MIN = 0.4f
+    private const val K_SPAN = 0.6f
 
     /** Od tej siły pełny wynik NLM; poniżej miesza się z oryginałem, więc suwak zaczyna od zera bez skoku. */
     private const val FULL_MIX_AT = 0.4f
