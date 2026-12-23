@@ -58,13 +58,7 @@ internal object Dehaze {
     private const val SUM_CHUNK = 1 shl 20
 
     /** Wynik analizy: światło atmosferyczne, mapa transmisji (w [low]), kompensacja jasności, mgła 0..1 przy niebie. */
-    class Plan(
-        val low: Lowres,
-        val airlight: FloatArray,
-        val t: FloatArray,
-        var gain: Float = 1f,
-        val haze: Float = 0f
-    )
+    class Plan(val low: Lowres, val airlight: FloatArray, val t: FloatArray, var gain: Float = 1f, val haze: Float = 0f)
 
     /** Plan z uśrednionych kanałów [chan] (R, G, B w skali 0..255) obrazu zmniejszonego do [low]. */
     fun plan(chan: Array<FloatArray>, low: Lowres, amount: Float): Plan {
@@ -143,13 +137,7 @@ internal object Dehaze {
      * odróżnia ich od mgły. Rozstrzyga otoczenie: gdy przedmioty z fakturą obok płaszczyzny są zamglone, ona też jest,
      * i ochrona znika. Zwraca to zamglenie otoczenia (0..1).
      */
-    private fun protectSky(
-        chan: Array<FloatArray>,
-        a: FloatArray,
-        t: FloatArray,
-        low: Lowres,
-        amount: Float
-    ): Float {
+    private fun protectSky(chan: Array<FloatArray>, a: FloatArray, t: FloatArray, low: Lowres, amount: Float): Float {
         val ratio = FloatArray(t.size) { min(chan[0][it] / a[0], min(chan[1][it] / a[1], chan[2][it] / a[2])) }
         val plane = brightPlanes(chan, a.max(), low)
         val haze = hazeBeside(plane, t, low) / (OMEGA * amount)
