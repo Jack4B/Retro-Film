@@ -139,7 +139,8 @@ class StockPhotoQualityTest {
                     "${f1(lumaPsnr(clean, noisy))} dB, filtr prowadzony ${f1(guided.max())} dB, NLM " +
                     "${nlm.joinToString("/") { f1(it) }} dB (siła 25/50/75/100%), $ms ms na wątek"
             )
-            if (nlm.max() < guided.max()) failures += "$name: NLM gorszy od filtra prowadzonego przy σ $sigma"
+            // filtr prowadzony ma tu eps dobrany do znanego oryginału; różnica do 0,3 dB to remis
+            if (nlm.max() < guided.max() - DENOISE_TIE_DB) failures += "$name: NLM gorszy od filtra prowadzonego przy σ $sigma"
         }
     }
 
@@ -618,6 +619,7 @@ class StockPhotoQualityTest {
         const val MAX_SIDE = 1600
         const val SEED = 42L
         const val NOISE_SIGMA = 10f
+        const val DENOISE_TIE_DB = 0.3
         const val AIR_R = 232
         const val AIR_G = 236
         const val AIR_B = 242

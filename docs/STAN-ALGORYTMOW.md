@@ -16,7 +16,7 @@ Legenda: ✅ gotowe (metoda z literatury lub standard branżowy, testy, sprawdzo
 | Tonowanie | SplitToning.kt | ✅ | OKLab, bez zmiany L |
 | Wyrazistość | DetailFilter.kt | ✅ | baza z filtru prowadzonego (bez halo) |
 | Wyostrzanie | Sharpener.kt, SharpenPlanner.kt | ✅ | USM / dekonwolucja RL, maska krawędzi z podglądem, Auto |
-| Dehaze | Dehaze.kt | ✅ | DCP + filtr prowadzony, kompensacja jasności (0,25); od 1.3.0 prawie szare światło atmosferyczne (bez żółtego zafarbu od błękitnego nieba) i ochrona jasnych płaszczyzn bez faktury (niebo, ściana, śnieg) |
+| Dehaze | Dehaze.kt | ✅ | DCP + filtr prowadzony, kompensacja jasności (0,25); od 1.3.0 prawie szare światło atmosferyczne (bez żółtego zafarbu od błękitnego nieba) i ochrona jasnych płaszczyzn bez faktury (niebo, ściana, śnieg), wyłączana, gdy przedmioty obok są zamglone |
 | Odszumianie kolorów | ChromaDenoise.kt | ✅ | Cb/Cr z jasnością jako przewodnikiem |
 | Odszumianie jasności | LumaDenoise.kt | ✅ | od 1.3.0 NLM (okno 9×9, otoczenia 5×5) sterowany zmierzonym szumem; σ nadal jedna dla całego zdjęcia |
 | Winieta | ColorGrade.kt (VignetteLut) | ✅ | cos⁴; ewentualnie środek/zaokrąglenie |
