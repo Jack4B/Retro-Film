@@ -1,6 +1,7 @@
 package app.retrofilm.ui
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
@@ -16,12 +17,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -54,12 +57,14 @@ private const val DRAG_THRESHOLD = 24f
 /** Zawartość wybranej zakładki (do przewijania w szufladzie albo w panelu bocznym). */
 @Composable
 internal fun TabContent(state: MainState, tab: EditorTab) {
-    when (tab) {
-        EditorTab.Crop -> CropPanel(state)
-        EditorTab.Adjust -> AdjustPanel(state)
-        EditorTab.Film -> FilmPanel(state)
-        EditorTab.Finish -> FinishPanel(state)
-        EditorTab.Frame -> FramePanel(state)
+    CompositionLocalProvider(LocalSliderFocus provides state.sliderFocus) {
+        when (tab) {
+            EditorTab.Crop -> CropPanel(state)
+            EditorTab.Adjust -> AdjustPanel(state)
+            EditorTab.Film -> FilmPanel(state)
+            EditorTab.Finish -> FinishPanel(state)
+            EditorTab.Frame -> FramePanel(state)
+        }
     }
 }
 
@@ -98,8 +103,10 @@ internal fun EditorSheet(
             else -> control.onMode(SheetMode.Collapsed)
         }
     }
+    // przeciągany suwak: szuflada jest niewidoczna, ale zostaje na miejscu, żeby palec nie stracił suwaka
+    val alpha by animateFloatAsState(if (state.sliderFocus.text != null) 0f else 1f, label = "szuflada")
     Surface(
-        modifier = modifier.fillMaxWidth().onSizeChanged { control.onHeight(it.height) },
+        modifier = modifier.fillMaxWidth().alpha(alpha).onSizeChanged { control.onHeight(it.height) },
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(topStart = SheetCorner, topEnd = SheetCorner),
         shadowElevation = SheetElevation

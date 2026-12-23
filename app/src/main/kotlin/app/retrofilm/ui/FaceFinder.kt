@@ -15,7 +15,8 @@ import kotlin.math.max
  * ok. 6,9 MB na ABI i wysyła anonimowe statystyki użycia do Google (Firebase datatransport), co łamie zasadę
  * „aplikacja działa offline, bez telemetrii”. Zostaje wykrywacz systemowy (nie jest oznaczony jako przestarzały),
  * z gwarancją bezpiecznej ścieżki: bez wykrytej twarzy mapa [app.retrofilm.pipeline.SemanticSharpen] nie wzmacnia
- * gładkiej skóry (mnożnik ≈ 1, test `SemanticSharpenTest.undetectedSkinIsNotBoosted`).
+ * gładkiej skóry (mnożnik ≈ 1, test `SemanticSharpenTest.undetectedSkinIsNotBoosted`), a skórę z profilu chroni maska
+ * barwy [app.retrofilm.pipeline.SkinMask].
  */
 internal object FaceFinder {
     private const val SIDE = 480

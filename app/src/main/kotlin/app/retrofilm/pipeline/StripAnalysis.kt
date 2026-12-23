@@ -76,7 +76,7 @@ internal class StripAnalysis(
         val chroma = sums?.chroma?.let { ChromaDenoise.plan(it, it.low, adj.denoise) }
         val dehaze = sums?.dehaze?.let { acc -> Dehaze.plan(Array(RGB) { acc.mean(it) }, acc.low, adj.dehaze) }
         dehaze?.let { it.gain = dehazeGain(it) }
-        val luma = LumaDenoise.plan(w, h, adj.lumaDenoise, if (adj.lumaDenoise > 0f) noiseSigma() else 0f)
+        val luma = LumaDenoise.plan(adj.lumaDenoise, if (adj.lumaDenoise > 0f) noiseSigma() else 0f)
         val tone = if (adj.usesToneMask) toneMask(chroma, dehaze) else null
         val clarity = if (adj.clarity != 0f) clarityMap(chroma, dehaze, tone) else null
         val sharpMargin = if (sharp.sharpness > 0f) Sharpener.marginFor(sharp.sharpenParams, max(w, h)) else 0
@@ -169,16 +169,26 @@ internal class StripAnalysis(
             maxGroups = Parallel.REDUCE_GROUPS_HEAVY
         ) { state, chunk ->
             val acc = state.acc
+            val red = FloatArray(w)
+            val yellow = FloatArray(w)
             sampler.rows(chunk) { y, p ->
+                // barwa skóry ze źródła: film (zwłaszcza czarno-biały) zmienia odcienie
+                for (i in 0 until p.size) {
+                    red[i] = SkinMask.redness(p.r[i], p.g[i], p.b[i])
+                    yellow[i] = SkinMask.yellowness(p.r[i], p.g[i], p.b[i])
+                }
                 if (filmed) {
                     restoreRow(chroma, dehaze, p, y, stride)
                     if (!adj.isNeutral) state.processor.processPlanes(p, p.size, PixelSpan(p.size, y, h), tone, stride)
                     stage?.apply(p, 0, p.size)
                 }
-                for (i in 0 until p.size) acc.add(i * stride, y, LUMA_R * p.r[i] + LUMA_G * p.g[i] + LUMA_B * p.b[i])
+                for (i in 0 until p.size) {
+                    acc.add(i * stride, y, LUMA_R * p.r[i] + LUMA_G * p.g[i] + LUMA_B * p.b[i], red[i], yellow[i])
+                }
             }
         }
-        return SemanticSharpen.build(low, acc0.acc.mean(0), faces)
+        val skin = SkinMask.build(acc0.acc.mean(1), acc0.acc.mean(2), low.w, low.h)
+        return SemanticSharpen.build(low, acc0.acc.mean(0), faces, skin)
     }
 
     /** Mapa halacji z jasności po korektach (i filmie), w skali [Halation.TARGET]. */

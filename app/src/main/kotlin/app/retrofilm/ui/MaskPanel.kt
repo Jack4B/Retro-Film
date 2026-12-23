@@ -38,6 +38,10 @@ private val MinTouch = 48.dp
 private const val PERCENT = 100
 private const val MAX_ANGLE = 90f
 
+/** Nowa maska; do jej położenia i kształtu wraca też zerowanie suwaka. */
+private fun freshMask(shape: MaskShape) =
+    if (shape == MaskShape.Radial) LocalMask(shape, centerY = 0.5f) else LocalMask(shape)
+
 /** Maski lokalne: lista (do trzech), kształt, położenie, miękkość i własne korekty wybranej maski. */
 @Composable
 internal fun MaskControls(state: MainState) {
@@ -80,8 +84,7 @@ internal fun MaskControls(state: MainState) {
 @Composable
 private fun MaskList(state: MainState, masks: List<LocalMask>, index: Int, onSelect: (Int) -> Unit) {
     val add = { shape: MaskShape ->
-        val fresh = if (shape == MaskShape.Radial) LocalMask(shape, centerY = 0.5f) else LocalMask(shape)
-        state.adjustments = state.adjustments.copy(masks = masks + fresh)
+        state.adjustments = state.adjustments.copy(masks = masks + freshMask(shape))
         onSelect(masks.size)
     }
     Row(Modifier.padding(horizontal = Pad), horizontalArrangement = Arrangement.spacedBy(Gap)) {
@@ -107,24 +110,25 @@ private fun MaskList(state: MainState, masks: List<LocalMask>, index: Int, onSel
 
 @Composable
 private fun ShapeSliders(m: LocalMask, update: (LocalMask) -> Unit) {
-    AdjustSlider(stringResource(R.string.mask_center_x), m.centerX, ::percentOf, range = 0f..1f) {
+    val d = freshMask(m.shape)
+    AdjustSlider(stringResource(R.string.mask_center_x), m.centerX, ::percentOf, range = 0f..1f, default = d.centerX) {
         update(m.copy(centerX = it))
     }
-    AdjustSlider(stringResource(R.string.mask_center_y), m.centerY, ::percentOf, range = 0f..1f) {
+    AdjustSlider(stringResource(R.string.mask_center_y), m.centerY, ::percentOf, range = 0f..1f, default = d.centerY) {
         update(m.copy(centerY = it))
     }
     AdjustSlider(stringResource(R.string.mask_angle), m.angle / MAX_ANGLE, { degrees(it * MAX_ANGLE) }) {
         update(m.copy(angle = it * MAX_ANGLE))
     }
     if (m.shape == MaskShape.Radial) {
-        AdjustSlider(stringResource(R.string.mask_size), m.size, ::percentOf, range = 0.05f..1f) {
+        AdjustSlider(stringResource(R.string.mask_size), m.size, ::percentOf, range = 0.05f..1f, default = d.size) {
             update(m.copy(size = it))
         }
-        AdjustSlider(stringResource(R.string.mask_ratio), m.ratio, ::percentOf, range = 0.2f..1f) {
+        AdjustSlider(stringResource(R.string.mask_ratio), m.ratio, ::percentOf, range = 0.2f..1f, default = d.ratio) {
             update(m.copy(ratio = it))
         }
     }
-    AdjustSlider(stringResource(R.string.mask_feather), m.feather, ::percentOf, range = 0f..1f) {
+    AdjustSlider(stringResource(R.string.mask_feather), m.feather, ::percentOf, range = 0f..1f, default = d.feather) {
         update(m.copy(feather = it))
     }
     Row(

@@ -423,6 +423,9 @@ class MainState(
     @androidx.annotation.VisibleForTesting
     internal var previewBomb: (() -> Unit)? = null
 
+    /** Suwak właśnie przeciągany (szuflada znika, historia czeka na puszczenie). */
+    val sliderFocus = SliderFocus()
+
     /** Miniatury filmów na bieżącym zdjęciu (zob. [FilmThumbnails]). */
     val thumbnails = FilmThumbnails(graph, typeface)
 

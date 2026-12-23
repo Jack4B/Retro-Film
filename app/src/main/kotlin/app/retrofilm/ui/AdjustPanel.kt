@@ -43,17 +43,26 @@ private val Gap = 4.dp
 private const val PERCENT = 100
 private const val RANGE = 1f
 
-private enum class AdjustGroup(val label: Int) {
-    Light(R.string.adjust_group_light),
-    Color(R.string.adjust_group_color),
-    Hsl(R.string.adjust_group_hsl),
-    Detail(R.string.adjust_group_detail),
-    Masks(R.string.adjust_group_masks)
+/** Grupy korekt; [changed] mówi, czy grupa ma niedomyślne ustawienia (kropka przy nazwie). */
+internal enum class AdjustGroup(val label: Int, val changed: (Adjustments) -> Boolean) {
+    Light(R.string.adjust_group_light, { a ->
+        listOf(a.exposure, a.contrast, a.highlights, a.shadows, a.whites, a.blacks, a.texture, a.toneInversion)
+            .any { it != 0f }
+    }),
+    Color(R.string.adjust_group_color, { a ->
+        listOf(a.saturation, a.temperature, a.tint, a.whiteDx, a.whiteDy).any { it != 0f }
+    }),
+    Hsl(R.string.adjust_group_hsl, { !it.hsl.isNeutral }),
+    Detail(R.string.adjust_group_detail, { a ->
+        listOf(a.clarity, a.dehaze, a.denoise, a.lumaDenoise, a.chromaEdges).any { it != 0f }
+    }),
+    Masks(R.string.adjust_group_masks, { it.masks.isNotEmpty() })
 }
 
 /**
- * Zakładka Korekty (przed filmem, D15): Światło, Kolor, Kolory (HSL), Detal i Maski; zmiana zatwierdzana po puszczeniu
- * suwaka. Wykończenie (klisza, wyostrzanie, tonowanie, krzywe) jest w osobnej zakładce ([FinishPanel]).
+ * Zakładka Korekty (przed filmem, D15): Światło, Kolor, Odcienie (HSL), Detal i Maski; zmiana zatwierdzana po
+ * puszczeniu albo zatrzymaniu suwaka ([AdjustSlider]). Wykończenie (klisza, wyostrzanie, tonowanie, krzywe) jest w
+ * osobnej zakładce ([FinishPanel]).
  */
 @Composable
 fun AdjustPanel(state: MainState) {
@@ -64,11 +73,7 @@ fun AdjustPanel(state: MainState) {
             horizontalArrangement = Arrangement.spacedBy(Gap)
         ) {
             items(AdjustGroup.entries, key = { it.name }) { g ->
-                FilterChip(
-                    selected = g == group,
-                    onClick = { group = g },
-                    label = { Text(stringResource(g.label)) }
-                )
+                GroupChip(g.label, selected = g == group, changed = g.changed(state.adjustments)) { group = g }
             }
         }
         when (group) {
@@ -89,8 +94,7 @@ fun AdjustPanel(state: MainState) {
 @Composable
 private fun LightSliders(state: MainState) {
     val a = state.adjustments
-    AutoButton(state)
-    PrepButton(state)
+    AutoRow(state)
     AdjustSlider(
         label = stringResource(R.string.adjust_exposure),
         value = a.exposure / Adjustments.EXPOSURE_MAX_EV,
@@ -116,7 +120,6 @@ private fun LightSliders(state: MainState) {
     }
 }
 
-/** „Auto” ustawia światło i kolor z analizy zdjęcia; po użyciu ten sam przycisk cofa zmianę. */
 @Composable
 private fun ColorSliders(state: MainState) {
     val a = state.adjustments
@@ -148,35 +151,6 @@ private fun DetailSliders(state: MainState) {
     }
     AdjustSlider(stringResource(R.string.adjust_chroma_edges), a.chromaEdges, { plainPercent(it) }, range = 0f..RANGE) {
         state.adjustments = a.copy(chromaEdges = it)
-    }
-}
-
-/** Suwak −1..1 (wartość znormalizowana); [display] pokazuje wartość po polsku, [onCommit] woła się po puszczeniu. */
-@Composable
-internal fun AdjustSlider(
-    label: String,
-    value: Float,
-    display: (Float) -> String,
-    range: ClosedFloatingPointRange<Float> = -RANGE..RANGE,
-    onCommit: (Float) -> Unit
-) {
-    var drag by remember(value) { mutableFloatStateOf(value) }
-    val shown = display(drag)
-    Column(Modifier.padding(horizontal = SidePad)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, modifier = Modifier.weight(1f))
-            Text(shown, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        }
-        Slider(
-            value = drag,
-            onValueChange = { drag = it },
-            onValueChangeFinished = { onCommit(drag) },
-            valueRange = range,
-            modifier = Modifier.heightIn(min = MinTouch).semantics {
-                contentDescription = label
-                stateDescription = shown
-            }
-        )
     }
 }
 
