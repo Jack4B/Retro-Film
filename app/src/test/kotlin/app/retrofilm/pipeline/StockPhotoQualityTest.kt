@@ -69,6 +69,15 @@ class StockPhotoQualityTest {
         val psnrHazy = psnr(clean, hazy)
         val psnrDehazed = psnr(clean, dehazed)
         report.appendLine("- Dehaze: PSNR zamglonego ${f1(psnrHazy)} dB → po dehaze ${f1(psnrDehazed)} dB")
+        fun hazeOf(p: IntArray): String {
+            val low = Lowres.forSize(src.width, src.height, Dehaze.TARGET)
+            return "%.2f".format(java.util.Locale.ROOT, Dehaze.plan(low.downRgb(p), low, 1f).haze)
+        }
+        val cleanAfter = psnr(clean, clean.copyOf().also { Dehaze.apply(it, src.width, src.height, 1f) })
+        report.appendLine(
+            "- Dehaze, mgła przy jasnych płaszczyznach: oryginał ${hazeOf(clean)}, zamglone ${hazeOf(hazy)}; " +
+                "oryginał po dehaze ${f1(cleanAfter)} dB"
+        )
         if (psnrDehazed <=
             psnrHazy
         ) {

@@ -44,6 +44,10 @@ internal object Dehaze {
     private const val FLAT_DIV = 80
     private const val FLAT_FULL = 0.012f
     private const val FLAT_NONE = 0.04f
+    private const val NEAR_DIV = 8
+    private const val MIN_WEIGHT = 1e-6
+    private const val HAZE_FROM = 0.35f
+    private const val HAZE_TO = 0.55f
     private const val SKY_FROM = 0.9f
     private const val SKY_TO = 1.0f
     private const val SKY_MIX_A = 3f
@@ -53,15 +57,21 @@ internal object Dehaze {
     private const val ROWS = 64
     private const val SUM_CHUNK = 1 shl 20
 
-    /** Wynik analizy obrazu: światło atmosferyczne, mapa transmisji (w [low]) i kompensacja jasności. */
-    class Plan(val low: Lowres, val airlight: FloatArray, val t: FloatArray, var gain: Float = 1f)
+    /** Wynik analizy: światło atmosferyczne, mapa transmisji (w [low]), kompensacja jasności, mgła 0..1 przy niebie. */
+    class Plan(
+        val low: Lowres,
+        val airlight: FloatArray,
+        val t: FloatArray,
+        var gain: Float = 1f,
+        val haze: Float = 0f
+    )
 
     /** Plan z uśrednionych kanałów [chan] (R, G, B w skali 0..255) obrazu zmniejszonego do [low]. */
     fun plan(chan: Array<FloatArray>, low: Lowres, amount: Float): Plan {
         val airlight = airlight(chan, low)
         val t = transmission(chan, airlight, low, amount.coerceAtMost(1f))
-        protectSky(chan, airlight, t, low)
-        return Plan(low, airlight, t)
+        val haze = protectSky(chan, airlight, t, low, amount.coerceAtMost(1f))
+        return Plan(low, airlight, t, haze = haze)
     }
 
     /** Dodaje do [sums] (przed, po, liczba) jasność próbki ([x], [y]) o kanałach [rgb] przed i po usunięciu mgły. */
@@ -106,9 +116,9 @@ internal object Dehaze {
         if (amount <= 0f) return
         val low = Lowres.forSize(width, height, TARGET)
         val chan = low.downRgb(px)
-        val airlight = airlight(chan, low)
-        val t = transmission(chan, airlight, low, amount.coerceAtMost(1f))
-        protectSky(chan, airlight, t, low)
+        val plan = plan(chan, low, amount)
+        val airlight = plan.airlight
+        val t = plan.t
         val before = meanLuma(px)
         Parallel.rows(height, ROWS) { y0, y1 ->
             for (y in y0 until y1) {
@@ -130,15 +140,38 @@ internal object Dehaze {
      * Niebo i inne obszary prawie równe świetle atmosferycznemu mają ciemny kanał wysoki i wyglądałyby jak gęsta mgła
      * (przesadna korekta, szara plama, szum). Tam transmisja jest cofana ku 1. To samo dotyczy jasnych płaszczyzn bez
      * faktury (gładkie niebo dalej od słońca, ściana, śnieg): nie ma w nich detalu do odzyskania, a ciemny kanał nie
-     * odróżnia ich od mgły. Zamglony krajobraz ma krawędzie, więc nadal jest odmgławiany.
+     * odróżnia ich od mgły. Rozstrzyga otoczenie: gdy przedmioty z fakturą obok płaszczyzny są zamglone, ona też jest,
+     * i ochrona znika. Zwraca to zamglenie otoczenia (0..1).
      */
-    private fun protectSky(chan: Array<FloatArray>, a: FloatArray, t: FloatArray, low: Lowres) {
+    private fun protectSky(
+        chan: Array<FloatArray>,
+        a: FloatArray,
+        t: FloatArray,
+        low: Lowres,
+        amount: Float
+    ): Float {
         val ratio = FloatArray(t.size) { min(chan[0][it] / a[0], min(chan[1][it] / a[1], chan[2][it] / a[2])) }
         val plane = brightPlanes(chan, a.max(), low)
+        val haze = hazeBeside(plane, t, low) / (OMEGA * amount)
+        val clear = 1f - smoothstep(HAZE_FROM, HAZE_TO, haze)
         for (i in t.indices) {
-            val w = max(smoothstep(SKY_FROM, SKY_TO, ratio[i]), plane[i])
+            val w = max(smoothstep(SKY_FROM, SKY_TO, ratio[i]), plane[i] * clear)
             t[i] += (1f - t[i]) * w
         }
+        return haze
+    }
+
+    /** Średnie 1 − t w miejscach z fakturą, z wagą bliskości jasnych płaszczyzn [plane]. */
+    private fun hazeBeside(plane: FloatArray, t: FloatArray, low: Lowres): Float {
+        val near = GuidedFilter.boxMean(plane, low.w, low.h, max(2, max(low.w, low.h) / NEAR_DIV))
+        var sum = 0.0
+        var weight = MIN_WEIGHT
+        for (i in t.indices) {
+            val w = near[i] * (1f - plane[i])
+            sum += w * (1f - t[i])
+            weight += w
+        }
+        return (sum / weight).toFloat()
     }
 
     /**
