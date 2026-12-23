@@ -11,8 +11,9 @@ import kotlin.math.sqrt
  * dostaje silniejsze wyostrzanie, a szum o losowej orientacji nie. Silne krawędzie (skok jasności powyżej ok. 50
  * poziomów, energia powyżej [STRONG_FROM]) są pomijane, żeby proste linie nie dostawały aureoli. Oczy (miejsce
  * wyliczone z ramki twarzy, [FaceBox] z wykrywacza systemowego) dostają dodatkową siłę, a gładka skóra twarzy mniej
- * (wyostrzanie wydobywałoby tylko pory i szum). Mnożnik zawsze w [MIN_GAIN, MAX_GAIN], żeby żadna decyzja
- * heurystyki nie zepsuła zdjęcia.
+ * (wyostrzanie wydobywałoby tylko pory i szum). Skóra poza wykrytą twarzą (profil, ręce) jest rozpoznawana po barwie
+ * ([SkinMask]) i też wyostrzana słabiej, ale ostrożniej, bo barwa bywa myląca. Mnożnik zawsze w
+ * [MIN_GAIN, MAX_GAIN], żeby żadna decyzja heurystyki nie zepsuła zdjęcia.
  */
 internal object SemanticSharpen {
     const val TARGET = 1024
@@ -21,6 +22,7 @@ internal object SemanticSharpen {
     private const val HAIR_BOOST = 0.5f
     private const val EYE_BOOST = 0.7f
     private const val SKIN_CUT = 0.45f
+    private const val COLOUR_SKIN_CUT = 0.3f
     private const val SMOOTH_RADIUS = 2
     private const val FINAL_RADIUS = 1
     private const val COH_FROM = 0.55f
@@ -50,8 +52,11 @@ internal object SemanticSharpen {
         fun at(x: Int, y: Int): Float = low.sample(gain, x, y)
     }
 
-    /** [luma] to jasność w skali 0..255 o rozmiarze [Lowres.w]×[Lowres.h]; [faces] znormalizowane do obrazu. */
-    fun build(low: Lowres, luma: FloatArray, faces: List<FaceBox>): Map {
+    /**
+     * [luma] to jasność w skali 0..255 o rozmiarze [Lowres.w]×[Lowres.h]; [faces] znormalizowane do obrazu; [skin] to
+     * skóra rozpoznana po barwie ([SkinMask]) albo null.
+     */
+    fun build(low: Lowres, luma: FloatArray, faces: List<FaceBox>, skin: FloatArray? = null): Map {
         val w = low.w
         val h = low.h
         val energy = FloatArray(w * h)
@@ -63,9 +68,23 @@ internal object SemanticSharpen {
             val fall = 1f - smoothstep(STRONG_FROM, STRONG_TO, energy[i])
             gain[i] += HAIR_BOOST * smoothstep(COH_FROM, COH_TO, coherence[i]) * rise * fall
         }
+        if (skin != null) calmSkin(skin, faces, w, energy, gain)
         for (face in faces) applyFace(face, w, h, energy, gain)
         for (i in gain.indices) gain[i] = gain[i].coerceIn(MIN_GAIN, MAX_GAIN)
         return Map(low, GuidedFilter.boxMean(gain, w, h, FINAL_RADIUS))
+    }
+
+    /** Gładka skóra z barwy: słabsze wyostrzanie poza ramkami twarzy (tam decyduje [applyFace]). */
+    private fun calmSkin(skin: FloatArray, faces: List<FaceBox>, w: Int, energy: FloatArray, gain: FloatArray) {
+        val h = skin.size / w
+        for (i in skin.indices) {
+            val x = (i % w + HALF) / w
+            val y = (i / w + HALF) / h
+            if (skin[i] > 0f && faces.none { x in it.left..it.right && y in it.top..it.bottom }) {
+                val flat = 1f - smoothstep(SKIN_FLAT_FROM, SKIN_FLAT_TO, energy[i])
+                gain[i] -= COLOUR_SKIN_CUT * skin[i] * flat
+            }
+        }
     }
 
     /** Energia (λ1 + λ2) i koherencja uśrednionego tensora struktury z gradientów Sobela. */

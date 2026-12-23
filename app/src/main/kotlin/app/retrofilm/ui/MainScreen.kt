@@ -78,7 +78,9 @@ fun MainScreen(
         state.refreshPreview()
     }
     // Cofnij/Ponów: stan trafia do historii po krótkiej przerwie, więc przeciągnięcie suwaka to jeden krok
-    LaunchedEffect(state.film, state.frame, state.intensity, state.adjustments, state.geometry) {
+    val dragging = state.sliderFocus.text != null
+    LaunchedEffect(state.film, state.frame, state.intensity, state.adjustments, state.geometry, dragging) {
+        if (dragging) return@LaunchedEffect
         delay(HISTORY_DEBOUNCE_MS)
         state.recordHistory()
     }

@@ -28,6 +28,33 @@ class RestorationTest {
         assertTrue("kontrast rośnie", span > before)
     }
 
+    /** Góra: gładkie niebieskie niebo; dół: zamglona, szara szachownica (fasada w oddali). */
+    private fun skyOverHazyGround(w: Int, h: Int) = IntArray(w * h) {
+        val x = it % w
+        val y = it / w
+        when {
+            y < h / 2 -> rgb(120 + y / 4, 165 + y / 4, 225)
+            (x / 6 + y / 6) % 2 == 0 -> rgb(150, 150, 150)
+            else -> rgb(185, 185, 185)
+        }
+    }
+
+    @Test fun dehazeLeavesSmoothSkyAloneAndKeepsGreyNeutral() {
+        val w = 240
+        val h = 240
+        val before = skyOverHazyGround(w, h)
+        val out = before.copyOf().also { Dehaze.apply(it, w, h, 1f) }
+        fun ch(px: IntArray, x: Int, y: Int, k: Int) = (px[y * w + x] shr (16 - 8 * k)) and 0xFF
+        val sky = (0..2).maxOf { kotlin.math.abs(ch(out, 120, 50, it) - ch(before, 120, 50, it)) }
+        assertTrue("gładkie niebo: zmiana $sky ≤ 25", sky <= 25)
+        fun spread(px: IntArray) = ch(px, 129, 183, 0) - ch(px, 123, 183, 0)
+        val gain = kotlin.math.abs(spread(out)) / kotlin.math.abs(spread(before)).toFloat()
+        assertTrue("kontrast zamglonej fasady rośnie: ×$gain", gain > 1.2f)
+        val grey = out[183 * w + 123]
+        val cast = kotlin.math.abs(((grey shr 16) and 0xFF) - (grey and 0xFF))
+        assertTrue("szarość bez żółtego zafarbu od nieba: $cast", cast <= 45)
+    }
+
     @Test fun dehazeZeroIsIdentity() {
         val px = IntArray(100) { rgb(it, 100, 200 - it) }
         val copy = px.copyOf()

@@ -170,7 +170,8 @@ data class Adjustments(
  * Czysta matematyka korekt na pikselach ARGB (bez Androida), wzorowana na darktable / RawTherapee:
  * 1. ekspozycja i temperatura w świetle liniowym (mnożniki kanałów, jak „exposure” i balans bieli);
  *    temperatura i tint to adaptacja chromatyczna Bradforda ([WhiteBalance]) przy stałej luminancji bieli;
- * 2. miękkie przycięcie świateł (kolano od [KNEE]) zamiast ostrego obcięcia, potem kodowanie sRGB;
+ * 2. miękkie przycięcie świateł (kolano od [KNEE]) zamiast ostrego obcięcia, bez zmiany odcienia
+ *    ([HighlightRollOff]), potem kodowanie sRGB;
  * 3. nasycenie jak „vibrance”: plus wzmacnia głównie kolory mało nasycone (skóra i wysycone kolory
  *    nie przepalają się), minus odbarwia równomiernie, luminancja Rec.709 zachowana;
  * 4. kontrast krzywą sigmoidalną wokół szarości 0,5 (czernie i biele nieruchome, bez przycięć);
@@ -189,6 +190,9 @@ class AdjustmentProcessor(private val adj: Adjustments) {
     private val m22: Float
     private val toLinear = FloatArray(BYTE_LEVELS) { srgbToLinear(PhoneCurve.invert(it / BYTE_MAX, adj.toneInversion)) }
     private val encode: FloatArray
+
+    /** Przejście świateł do bieli bez zmiany odcienia; null, gdy korekty niczego nie rozjaśniają. */
+    private val rollOff: HighlightRollOff?
 
     private val maskLut: FloatArray
     private val shadowGain = FloatArray(BYTE_LEVELS) { toneGain(adj.shadows, SHADOW_EV, shadowWeight(it / BYTE_MAX)) }
@@ -211,6 +215,7 @@ class AdjustmentProcessor(private val adj: Adjustments) {
         // Kolano normalizuje się do największej sumy wiersza (jasność bieli); bez rozjaśniania krzywa jest tożsamością.
         val ceiling = maxOf(1f, m00 + m01 + m02, m10 + m11 + m12, m20 + m21 + m22)
         encode = FloatArray(ENCODE_SIZE + 1) { linearToSrgb(softClip(it.toFloat() / ENCODE_SCALE, ceiling)) }
+        rollOff = if (ceiling > 1f) HighlightRollOff { softClip(it, ceiling) } else null
         maskLut = FloatArray(BYTE_LEVELS) { encodeLinear(toLinear[it] * exposure) }
     }
 
@@ -255,9 +260,7 @@ class AdjustmentProcessor(private val adj: Adjustments) {
             val lr = toLinear[(c shr RED_SHIFT) and BYTE_MASK]
             val lg = toLinear[(c shr GREEN_SHIFT) and BYTE_MASK]
             val lb = toLinear[c and BYTE_MASK]
-            rgb[0] = encodeLinear(m00 * lr + m01 * lg + m02 * lb)
-            rgb[1] = encodeLinear(m10 * lr + m11 * lg + m12 * lb)
-            rgb[2] = encodeLinear(m20 * lr + m21 * lg + m22 * lb)
+            develop(lr, lg, lb)
             chroma?.apply(rgb)
             hsl?.apply(rgb)
             texture(mask, x, row)
@@ -291,9 +294,7 @@ class AdjustmentProcessor(private val adj: Adjustments) {
             val lr = linearOf(planes.r[i])
             val lg = linearOf(planes.g[i])
             val lb = linearOf(planes.b[i])
-            rgb[0] = encodeLinear(m00 * lr + m01 * lg + m02 * lb)
-            rgb[1] = encodeLinear(m10 * lr + m11 * lg + m12 * lb)
-            rgb[2] = encodeLinear(m20 * lr + m21 * lg + m22 * lb)
+            develop(lr, lg, lb)
             chroma?.apply(rgb)
             hsl?.apply(rgb)
             val gx = span.firstCol + x * xStep
@@ -333,6 +334,15 @@ class AdjustmentProcessor(private val adj: Adjustments) {
                 row++
             }
         }
+    }
+
+    /** Ekspozycja i balans bieli w świetle liniowym, kolano świateł i kodowanie gamma do [rgb]. */
+    private fun develop(lr: Float, lg: Float, lb: Float) {
+        rgb[0] = m00 * lr + m01 * lg + m02 * lb
+        rgb[1] = m10 * lr + m11 * lg + m12 * lb
+        rgb[2] = m20 * lr + m21 * lg + m22 * lb
+        if (rollOff?.apply(rgb) == true) return
+        for (k in 0..2) rgb[k] = encodeLinear(rgb[k])
     }
 
     private fun store(planes: Planes, i: Int) {
@@ -399,15 +409,20 @@ class AdjustmentProcessor(private val adj: Adjustments) {
         val keep = if (m < 1f) TONE_KEEP_DARKEN else TONE_KEEP_LIFT
         val s = 1f + (1f - keep) * (m - 1f) + chromaBoost
         val y = if (shadowLift > 1f && m > 1f && mask != null) liftedLuma(own, m, layers[1]) else own * m
-        for (k in 0..2) rgb[k] = (y + (rgb[k] - own) * s).coerceIn(0f, 1f)
+        for (k in 0..2) rgb[k] = (y + (rgb[k] - own) * s).coerceAtLeast(0f)
+        // kolor ponad bielą oddaje część rozjaśnienia, żeby zachód słońca nie zbielał; szarości bez zmian
+        val peak = maxOf(rgb[0], rgb[1], rgb[2])
+        fitPeak(rgb, if (peak > 1f) y * (1f - TONE_KEEP_COLOR + TONE_KEEP_COLOR / peak) else y)
     }
 
     /** Tekstura: detal średniej skali z [ToneMask], przed cieniami i światłami (maska opisuje jasność sprzed nich). */
     private fun texture(mask: ToneMask?, x: Int, row: Int) {
         if (textureBoost == null || mask == null) return
         mask.sampleLayers(x, row, layers)
-        val m = textureBoost.ratio(luma(), maskLut[maskIndex(layers[1])], layers[2])
-        for (k in 0..2) rgb[k] = (rgb[k] * m).coerceIn(0f, 1f)
+        val own = luma()
+        val m = textureBoost.ratio(own, maskLut[maskIndex(layers[1])], layers[2])
+        for (k in 0..2) rgb[k] *= m
+        fitPeak(rgb, own * m)
     }
 
     /**
@@ -488,6 +503,7 @@ class AdjustmentProcessor(private val adj: Adjustments) {
         private const val TONE_BOOST_CAP = 4f
         private const val TONE_KEEP_DARKEN = 0.9f
         private const val TONE_KEEP_LIFT = 0.6f
+        private const val TONE_KEEP_COLOR = 0.75f
         private const val TONE_MIN_BASE = 0.02f
         private const val TONE_RATIO_MIN = 0.25f
         private const val TONE_RATIO_MAX = 4f

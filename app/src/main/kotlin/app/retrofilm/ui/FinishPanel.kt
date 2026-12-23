@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.retrofilm.R
+import app.retrofilm.pipeline.Adjustments
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -28,11 +29,19 @@ private val Gap = 4.dp
 private const val PERCENT = 100
 private const val RANGE = 1f
 
-private enum class FinishGroup(val label: Int) {
-    Film(R.string.adjust_group_film),
-    Sharpen(R.string.sharpen_title),
-    Toning(R.string.adjust_group_toning),
-    Curves(R.string.adjust_group_curves)
+/** Grupy wykończenia; [changed] mówi, czy grupa ma niedomyślne ustawienia (kropka przy nazwie). */
+internal enum class FinishGroup(val label: Int, val changed: (Adjustments) -> Boolean) {
+    Film(R.string.adjust_group_film, { a ->
+        listOf(a.fade, a.grain, a.vignette, a.halation).any { it != 0f } ||
+            a.grainSize != Adjustments.DEFAULT_GRAIN_SIZE
+    }),
+    Sharpen(R.string.sharpen_title, { a ->
+        a.sharpenParams != Adjustments.None.sharpenParams || !a.sharpSmart || a.sharpMaskPreview
+    }),
+    Toning(R.string.adjust_group_toning, { a ->
+        listOf(a.shadowHue, a.shadowAmount, a.highlightHue, a.highlightAmount, a.toneBalance).any { it != 0f }
+    }),
+    Curves(R.string.adjust_group_curves, { !it.curves.isNeutral })
 }
 
 /**
@@ -48,11 +57,7 @@ fun FinishPanel(state: MainState) {
             horizontalArrangement = Arrangement.spacedBy(Gap)
         ) {
             items(FinishGroup.entries, key = { it.name }) { g ->
-                FilterChip(
-                    selected = g == group,
-                    onClick = { group = g },
-                    label = { Text(stringResource(g.label)) }
-                )
+                GroupChip(g.label, selected = g == group, changed = g.changed(state.adjustments)) { group = g }
             }
         }
         when (group) {
@@ -78,9 +83,13 @@ private fun KlisaSliders(state: MainState) {
     AdjustSlider(stringResource(R.string.adjust_grain), a.grain, { plainPercent(it) }, range = 0f..RANGE) {
         state.adjustments = a.copy(grain = it)
     }
-    AdjustSlider(stringResource(R.string.adjust_grain_size), a.grainSize, { plainPercent(it) }, range = 0f..RANGE) {
-        state.adjustments = a.copy(grainSize = it)
-    }
+    AdjustSlider(
+        stringResource(R.string.adjust_grain_size),
+        a.grainSize,
+        { plainPercent(it) },
+        range = 0f..RANGE,
+        default = Adjustments.DEFAULT_GRAIN_SIZE
+    ) { state.adjustments = a.copy(grainSize = it) }
     AdjustSlider(stringResource(R.string.adjust_vignette), a.vignette, { plainPercent(it) }, range = 0f..RANGE) {
         state.adjustments = a.copy(vignette = it)
     }

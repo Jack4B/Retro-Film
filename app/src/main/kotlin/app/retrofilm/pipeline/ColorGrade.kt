@@ -56,6 +56,18 @@ internal class ChromaScaler(private val saturation: Float) {
 internal class LuminanceContrast(contrast: Float) :
     LuminanceCurve({ AdjustmentProcessor.contrastCurve(it, contrast) })
 
+/**
+ * Kolor o jasności [y], którego najsilniejszy kanał przekracza biel, traci chromę zamiast przycięcia kanału: jasność i
+ * odcień zostają (samo przycięcie robi z pomarańczu żółć).
+ */
+internal fun fitPeak(rgb: FloatArray, y: Float) {
+    val peak = max(rgb[0], max(rgb[1], rgb[2]))
+    if (peak <= 1f) return
+    val target = y.coerceAtMost(1f)
+    val s = (1f - target) / (peak - target)
+    for (i in 0..2) rgb[i] = (target + (rgb[i] - target) * s).coerceIn(0f, 1f)
+}
+
 /** Dowolna krzywa tonalna 0..1 → 0..1 stosowana do jasności z zachowaniem barwy (jak [LuminanceContrast]). */
 internal open class LuminanceCurve(curve: (Float) -> Float) {
     private val lut = FloatArray(SIZE + 1) { curve(it.toFloat() / SIZE) }
@@ -69,11 +81,7 @@ internal open class LuminanceCurve(curve: (Float) -> Float) {
         val target = lut[(y.coerceIn(0f, 1f) * SIZE + HALF).toInt()]
         val ratio = (target / y).coerceAtMost(MAX_RATIO)
         for (i in 0..2) rgb[i] *= ratio
-        val peak = max(rgb[0], max(rgb[1], rgb[2]))
-        if (peak > 1f) {
-            val s = (1f - target) / (peak - target)
-            for (i in 0..2) rgb[i] = target + (rgb[i] - target) * s
-        }
+        fitPeak(rgb, target)
     }
 
     private companion object {

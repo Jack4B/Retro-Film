@@ -48,6 +48,7 @@ private const val MAX_RADIUS = 3f
  * Wyostrzanie jak w Lightroomie: zestawy (Auto dobiera do zdjęcia), sposób, ilość, promień, detal i maskowanie
  * krawędzi z podglądem maski (biel = wyostrzane).
  */
+@Suppress("LongMethod") // tylko układ suwaków, bez logiki
 @Composable
 internal fun SharpenControls(state: MainState) {
     val a = state.adjustments
@@ -87,12 +88,20 @@ internal fun SharpenControls(state: MainState) {
         AdjustSlider(stringResource(R.string.sharpen_amount), a.sharpness, { plain(it) }, 0f..1f) {
             state.adjustments = a.copy(sharpness = it)
         }
-        AdjustSlider(stringResource(R.string.sharpen_radius), a.sharpRadius, { radius(it) }, MIN_RADIUS..MAX_RADIUS) {
-            state.adjustments = a.copy(sharpRadius = it)
-        }
-        AdjustSlider(stringResource(R.string.sharpen_detail), a.sharpDetail, { plain(it) }, 0f..1f) {
-            state.adjustments = a.copy(sharpDetail = it)
-        }
+        AdjustSlider(
+            stringResource(R.string.sharpen_radius),
+            a.sharpRadius,
+            { radius(it) },
+            MIN_RADIUS..MAX_RADIUS,
+            default = SharpenParams.DEFAULT_RADIUS
+        ) { state.adjustments = a.copy(sharpRadius = it) }
+        AdjustSlider(
+            stringResource(R.string.sharpen_detail),
+            a.sharpDetail,
+            { plain(it) },
+            0f..1f,
+            default = SharpenParams.DEFAULT_DETAIL
+        ) { state.adjustments = a.copy(sharpDetail = it) }
         AdjustSlider(stringResource(R.string.sharpen_masking), a.sharpMasking, { plain(it) }, 0f..1f) {
             state.adjustments = a.copy(sharpMasking = it)
         }
