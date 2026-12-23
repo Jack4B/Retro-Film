@@ -48,6 +48,8 @@ internal object Dehaze {
     private const val MIN_WEIGHT = 1e-6
     private const val HAZE_FROM = 0.35f
     private const val HAZE_TO = 0.55f
+    private const val VIVID_FROM = 0.2f
+    private const val VIVID_TO = 0.4f
     private const val SKY_FROM = 0.9f
     private const val SKY_TO = 1.0f
     private const val SKY_MIX_A = 3f
@@ -135,7 +137,8 @@ internal object Dehaze {
      * (przesadna korekta, szara plama, szum). Tam transmisja jest cofana ku 1. To samo dotyczy jasnych płaszczyzn bez
      * faktury (gładkie niebo dalej od słońca, ściana, śnieg): nie ma w nich detalu do odzyskania, a ciemny kanał nie
      * odróżnia ich od mgły. Rozstrzyga otoczenie: gdy przedmioty z fakturą obok płaszczyzny są zamglone, ona też jest,
-     * i ochrona znika. Zwraca to zamglenie otoczenia (0..1).
+     * i ochrona znika
+     * (poza wyraźnie barwnymi). Zwraca to zamglenie otoczenia (0..1).
      */
     private fun protectSky(chan: Array<FloatArray>, a: FloatArray, t: FloatArray, low: Lowres, amount: Float): Float {
         val ratio = FloatArray(t.size) { min(chan[0][it] / a[0], min(chan[1][it] / a[1], chan[2][it] / a[2])) }
@@ -143,7 +146,11 @@ internal object Dehaze {
         val haze = hazeBeside(plane, t, low) / (OMEGA * amount)
         val clear = 1f - smoothstep(HAZE_FROM, HAZE_TO, haze)
         for (i in t.indices) {
-            val w = max(smoothstep(SKY_FROM, SKY_TO, ratio[i]), plane[i] * clear)
+            val strongest = max(chan[0][i], max(chan[1][i], chan[2][i]))
+            val weakest = min(chan[0][i], min(chan[1][i], chan[2][i]))
+            // mgła jest szara, więc wyraźnie błękitne niebo nie jest zamglone nawet nad zamgloną ziemią
+            val vivid = smoothstep(VIVID_FROM, VIVID_TO, 1f - weakest / max(1f, strongest))
+            val w = max(smoothstep(SKY_FROM, SKY_TO, ratio[i]), plane[i] * max(clear, vivid))
             t[i] += (1f - t[i]) * w
         }
         return haze
