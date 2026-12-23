@@ -12,6 +12,9 @@ import androidx.annotation.RequiresApi
 import app.retrofilm.core.engine.Lut
 import app.retrofilm.core.engine.LutEngine
 import app.retrofilm.core.export.JpegExporter
+import app.retrofilm.core.export.JpegOptions
+import app.retrofilm.perf.SaveTrace
+import app.retrofilm.perf.SaveTrace.Companion.timed
 import java.io.IOException
 
 /** Pełna ścieżka: zdjęcie (już z orientacją) → film (LUT) → ramka + podpis → JPEG bez metadanych. */
@@ -20,10 +23,11 @@ object ExportPipeline {
     const val MIME = "image/jpeg"
 
     /**
-     * Konwertuje zdjęcie do sRGB ([ColorPolicy]), nakłada korekty, LUT (null = oryginał), wykończenie i ramkę.
-     * Wynik jest zawsze w sRGB, więc `Bitmap.compress` zapisze profil zgodny z pikselami.
+     * Pełny eksport: przestrzeń robocza ([FloatExport.working]: sRGB albo Display P3), korekty, LUT (null = oryginał)
+     * i wykończenie w jednym potoku float ([FloatExport.look]), na końcu ramka. [engine] zostaje dla zgodności API –
+     * eksport liczy LUT na CPU (czworościennie, bez pośredniej kwantyzacji); podgląd dalej używa silnika GPU.
      */
-    @Suppress("LongParameterList") // intensywność dochodzi do istniejących parametrów; grupowanie później
+    @Suppress("LongParameterList", "UnusedParameter") // jak [look]; engine tylko dla zgodności wywołań
     suspend fun render(
         photo: Bitmap,
         lut: Lut?,
@@ -32,14 +36,46 @@ object ExportPipeline {
         typeface: Typeface,
         intensity: Float = 1f,
         adjustments: Adjustments = Adjustments.None,
+        faces: List<FaceBox> = emptyList(),
+        space: OutputSpace = OutputSpace.Srgb,
+        fracOut: ByteArray? = null,
+        trace: SaveTrace? = null
+    ): Bitmap {
+        // Etapy pośrednie są zwalniane od razu (50 MP = 200 MB na kopię). Wejście [photo] należy do wywołującego.
+        val work = trace.timed("color_convert") { FloatExport.working(photo, space) }
+        val finished = FloatExport.look(work, lut, intensity, adjustments, space, faces, fracOut, trace)
+        release(work, finished, photo)
+        val framed = trace.timed("frame") {
+            FrameRenderer.render(finished, frame, typeface, colorSpaceSource = finished)
+        }
+        release(finished, framed, photo)
+        return framed
+    }
+
+    private fun release(old: Bitmap, next: Bitmap, keep: Bitmap) {
+        if (old !== next && old !== keep && !old.isRecycled) old.recycle()
+    }
+
+    /**
+     * Etap 1: korekty (przed filmem). Nie zależy od wybranego filmu (poza włączeniem debandingu pod LUT), więc
+     * podgląd liczy go raz i trzyma w pamięci – zmiana filmu nie powtarza odszumiania, analizy i wyostrzania.
+     */
+    fun correct(srgb: Bitmap, adjustments: Adjustments, hasLut: Boolean): Bitmap =
+        AdjustmentsApplier.apply(srgb, adjustments.corrections(), deband = hasLut)
+
+    /** Etap 2 (podgląd): film (LUT, null = bez filmu) i wykończenie (ziarno, winieta); bez ramki. */
+    @Suppress("LongParameterList") // etapy potoku dostają te same parametry co [render]
+    suspend fun look(
+        corrected: Bitmap,
+        lut: Lut?,
+        engine: LutEngine,
+        intensity: Float,
+        adjustments: Adjustments,
         faces: List<FaceBox> = emptyList()
     ): Bitmap {
-        val srgb = ColorPolicy.toSrgb(photo)
-        // kolejność jak w programach do obróbki RAW (D15): najpierw korekty, potem film (look), na końcu wykończenie
-        val corrected = AdjustmentsApplier.apply(srgb, adjustments.corrections(), deband = lut != null)
         val filmed = if (lut == null) corrected else engine.apply(corrected, lut, intensity)
-        val finished = AdjustmentsApplier.apply(filmed, adjustments.finishing(), faces = faces)
-        return FrameRenderer.render(finished, frame, typeface, colorSpaceSource = srgb)
+        val finishing = adjustments.finishing()
+        return if (finishing.isNeutral) filmed else AdjustmentsApplier.apply(filmed, finishing, faces = faces)
     }
 
     /**
@@ -52,13 +88,21 @@ object ExportPipeline {
         frame: FrameOptions,
         typeface: Typeface,
         quality: Int = JpegExporter.DEFAULT_QUALITY
+    ): ByteArray = encode(photo, rendered, frame, typeface, JpegOptions(quality))
+
+    fun encode(
+        photo: Bitmap,
+        rendered: Bitmap,
+        frame: FrameOptions,
+        typeface: Typeface,
+        options: JpegOptions
     ): ByteArray =
-        JpegExporter.encode(rendered, quality, FrameRenderer.status(frame, photo.width, photo.height, typeface))
+        JpegExporter.encode(rendered, options, FrameRenderer.status(frame, photo.width, photo.height, typeface))
 
     /**
      * Zmniejsza wynik do [maxSide] px dłuższego boku (0 = oryginalny rozmiar) filtrem Lanczosa ([Resampler], bez
-     * aliasingu), a potem łagodnie wyostrza wyjściowo, żeby oddać ostrość utraconą przy zmniejszaniu. Powiększać nie
-     * wolno – większy wymiar niż źródło zostaje jak jest.
+     * aliasingu, w świetle liniowym, pasami), a potem łagodnie wyostrza wyjściowo, żeby oddać ostrość utraconą
+     * przy zmniejszaniu. Powiększać nie wolno – większy wymiar niż źródło zostaje jak jest.
      */
     fun resize(rendered: Bitmap, maxSide: Int): Bitmap {
         val long = maxOf(rendered.width, rendered.height)
@@ -66,9 +110,8 @@ object ExportPipeline {
         val k = maxSide.toFloat() / long
         val w = (rendered.width * k).toInt().coerceAtLeast(1)
         val h = (rendered.height * k).toInt().coerceAtLeast(1)
-        val src = IntArray(rendered.width * rendered.height)
-        rendered.getPixels(src, 0, rendered.width, 0, 0, rendered.width, rendered.height)
-        val px = Resampler.resize(src, rendered.width, rendered.height, w, h)
+        // pasami prosto z bitmapy, w świetle liniowym; bez pełnej kopii źródła (50 MP = 200 MB)
+        val px = Resampler.resize(rendered, w, h)
         DetailFilter.apply(px, w, h, OUTPUT_SHARPEN, 0f, false)
         val cs = rendered.colorSpace
         val result = if (cs != null) {
@@ -82,14 +125,14 @@ object ExportPipeline {
 
     private val OUTPUT_SHARPEN = SharpenParams(amount = 0.3f, radius = 0.8f, detail = 0.2f, masking = 0.3f)
 
-    fun fileName(timeMillis: Long): String = "RetroFilm_$timeMillis.jpg"
+    fun fileName(timeMillis: Long, type: FileType = FileType.Jpeg): String = "RetroFilm_$timeMillis.${type.extension}"
 
     /** Zapis przez MediaStore do Pictures/RetroFilm (API 29+, bez uprawnień do pamięci). */
     @RequiresApi(Build.VERSION_CODES.Q)
-    fun saveToMediaStore(resolver: ContentResolver, jpeg: ByteArray, name: String): Uri {
+    fun saveToMediaStore(resolver: ContentResolver, jpeg: ByteArray, name: String, mime: String = MIME): Uri {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
-            put(MediaStore.Images.Media.MIME_TYPE, MIME)
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
             put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$ALBUM")
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }

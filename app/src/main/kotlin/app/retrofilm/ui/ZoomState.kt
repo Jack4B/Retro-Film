@@ -37,7 +37,11 @@ class ZoomState {
 
     /** Dwukrotne dotknięcie: z powiększenia wraca do całości, z całości zbliża do [DOUBLE_TAP_SCALE] w punkcie [at]. */
     fun toggle(at: Offset) {
-        if (scale > 1f) reset() else transform(at, Offset.Zero, DOUBLE_TAP_SCALE)
+        if (scale > 1f) {
+            reset()
+        } else {
+            transform(at, Offset.Zero, DOUBLE_TAP_SCALE)
+        }
     }
 
     private fun clamp(o: Offset, forScale: Float): Offset {

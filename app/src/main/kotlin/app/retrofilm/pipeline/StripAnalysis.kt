@@ -1,7 +1,6 @@
 package app.retrofilm.pipeline
 
 import android.graphics.Bitmap
-import java.util.Collections
 import kotlin.math.max
 import kotlin.math.min
 
@@ -15,6 +14,7 @@ private const val LUMA_R = 0.2126f
 private const val LUMA_G = 0.7152f
 private const val LUMA_B = 0.0722f
 private const val MASK = 0xFF
+private const val BYTE_MAX_F = 255f
 private const val RED_SHIFT = 16
 private const val GREEN_SHIFT = 8
 
@@ -61,8 +61,13 @@ internal class StripAnalysis(
     private val src: Bitmap,
     private val adj: Adjustments,
     private val deband: Boolean = false,
-    private val faces: List<FaceBox> = emptyList()
+    private val faces: List<FaceBox> = emptyList(),
+    /** Wykończenie w tym samym przebiegu: ostrość i mapa semantyczna z próbek po korektach i [stage] (filmie). */
+    private val finish: Adjustments? = null,
+    private val stage: PlaneStage? = null
 ) {
+    private val sharp = finish ?: adj
+
     private val w = src.width
     private val h = src.height
 
@@ -74,12 +79,25 @@ internal class StripAnalysis(
         val luma = LumaDenoise.plan(w, h, adj.lumaDenoise, if (adj.lumaDenoise > 0f) noiseSigma() else 0f)
         val tone = if (adj.usesToneMask) toneMask(chroma, dehaze) else null
         val clarity = if (adj.clarity != 0f) clarityMap(chroma, dehaze, tone) else null
-        val sharpMargin = if (adj.sharpness > 0f) Sharpener.marginFor(adj.sharpenParams, max(w, h)) else 0
+        val sharpMargin = if (sharp.sharpness > 0f) Sharpener.marginFor(sharp.sharpenParams, max(w, h)) else 0
         val debandRadius = if (deband) Deband.radiusFor(max(w, h)) else 0
-        val semantic = if (adj.sharpness > 0f && adj.sharpSmart) semanticMap() else null
+        val semantic = if (sharp.sharpness > 0f && sharp.sharpSmart) semanticMap(chroma, dehaze, tone) else null
         val edge = ChromaEdge.plan(w, h, adj.chromaEdges)
         val halo = sharpMargin + max(luma?.margin ?: 0, edge?.margin ?: 0) + debandRadius
-        return StripPlans(chroma, edge, luma, dehaze, tone, clarity, semantic, halo, max(w, h), debandRadius)
+        return StripPlans(
+            chroma = chroma,
+            chromaEdge = edge,
+            luma = luma,
+            dehaze = dehaze,
+            tone = tone,
+            clarity = clarity,
+            semantic = semantic,
+            halo = halo,
+            longSide = max(w, h),
+            debandRadius = debandRadius,
+            halation = if (sharp.halation > 0f) halationMap(chroma, dehaze, tone) else null,
+            sharpMargin = sharpMargin
+        )
     }
 
     /** Sumy w komórkach dla odszumiania koloru i dehaze z całego obrazu (bez podpróbkowania); null = niepotrzebne. */
@@ -88,13 +106,11 @@ internal class StripAnalysis(
         val dehazeLow = if (adj.dehaze > 0f) Lowres.forSize(w, h, Dehaze.TARGET) else null
         if (chromaLow == null && dehazeLow == null) return null
         val sampler = Sampler(src, 1)
-        val all = Collections.synchronizedList(ArrayList<Sums>())
-        Parallel.forEach(
+        return Parallel.reduce(
             sampler.chunks,
-            {
-                Sums(chromaLow?.let { Lowres.Accumulator(it) }, dehazeLow?.let { Lowres.Accumulator(it) })
-                    .also { all.add(it) }
-            }
+            { Sums(chromaLow?.let { Lowres.Accumulator(it) }, dehazeLow?.let { Lowres.Accumulator(it) }) },
+            { into, other -> into.merge(other) },
+            maxGroups = Parallel.REDUCE_GROUPS_HEAVY
         ) { sums, chunk ->
             sampler.rows(chunk) { y, p ->
                 for (i in 0 until p.size) {
@@ -103,16 +119,16 @@ internal class StripAnalysis(
                 }
             }
         }
-        val first = all[0]
-        for (i in 1 until all.size) first.merge(all[i])
-        return first
     }
 
     /** Kompensacja jasności po dehaze z podpróbkowania (średnia jasność przed i po usunięciu mgły). */
     private fun dehazeGain(plan: Dehaze.Plan): Float {
         val sampler = Sampler(src, GAIN_STRIDE)
-        val all = Collections.synchronizedList(ArrayList<DoubleArray>())
-        Parallel.forEach(sampler.chunks, { DoubleArray(RGB).also { all.add(it) } }) { sums, chunk ->
+        val total = Parallel.reduce(
+            sampler.chunks,
+            { DoubleArray(RGB) },
+            { into, other -> for (k in 0 until RGB) into[k] += other[k] }
+        ) { sums, chunk ->
             val px = FloatArray(RGB)
             sampler.rows(chunk) { y, p ->
                 for (i in 0 until p.size) {
@@ -123,8 +139,6 @@ internal class StripAnalysis(
                 }
             }
         }
-        val total = DoubleArray(RGB)
-        for (s in all) for (k in 0 until RGB) total[k] += s[k]
         return Dehaze.gainOf(total)
     }
 
@@ -143,18 +157,52 @@ internal class StripAnalysis(
     }
 
     /** Mapa wyostrzania świadomego treści ([SemanticSharpen]) z jasności zmniejszonego obrazu (próbki co 2 piksele). */
-    private fun semanticMap(): SemanticSharpen.Map {
+    private fun semanticMap(chroma: ChromaDenoise.Plan?, dehaze: Dehaze.Plan?, tone: ToneMask?): SemanticSharpen.Map {
         val low = Lowres.forSize(w, h, SemanticSharpen.TARGET)
         val stride = min(SEMANTIC_STRIDE, low.factor)
         val sampler = Sampler(src, stride)
-        val all = Collections.synchronizedList(ArrayList<Lowres.Accumulator>())
-        Parallel.forEach(sampler.chunks, { Lowres.Accumulator(low).also { all.add(it) } }) { acc, chunk ->
+        val filmed = finish != null
+        val acc0 = Parallel.reduce(
+            sampler.chunks,
+            { ClarityState(Lowres.Accumulator(low), AdjustmentProcessor(adj)) },
+            { a, b -> a.acc.merge(b.acc) },
+            maxGroups = Parallel.REDUCE_GROUPS_HEAVY
+        ) { state, chunk ->
+            val acc = state.acc
             sampler.rows(chunk) { y, p ->
+                if (filmed) {
+                    restoreRow(chroma, dehaze, p, y, stride)
+                    if (!adj.isNeutral) state.processor.processPlanes(p, p.size, PixelSpan(p.size, y, h), tone, stride)
+                    stage?.apply(p, 0, p.size)
+                }
                 for (i in 0 until p.size) acc.add(i * stride, y, LUMA_R * p.r[i] + LUMA_G * p.g[i] + LUMA_B * p.b[i])
             }
         }
-        for (i in 1 until all.size) all[0].merge(all[i])
-        return SemanticSharpen.build(low, all[0].mean(0), faces)
+        return SemanticSharpen.build(low, acc0.acc.mean(0), faces)
+    }
+
+    /** Mapa halacji z jasności po korektach (i filmie), w skali [Halation.TARGET]. */
+    private fun halationMap(chroma: ChromaDenoise.Plan?, dehaze: Dehaze.Plan?, tone: ToneMask?): Halation.Map {
+        val low = Lowres.forSize(w, h, Halation.TARGET)
+        val stride = min(SEMANTIC_STRIDE, low.factor)
+        val sampler = Sampler(src, stride)
+        val acc0 = Parallel.reduce(
+            sampler.chunks,
+            { ClarityState(Lowres.Accumulator(low), AdjustmentProcessor(adj)) },
+            { a, b -> a.acc.merge(b.acc) },
+            maxGroups = Parallel.REDUCE_GROUPS_HEAVY
+        ) { state, chunk ->
+            sampler.rows(chunk) { y, p ->
+                restoreRow(chroma, dehaze, p, y, stride)
+                if (!adj.isNeutral) state.processor.processPlanes(p, p.size, PixelSpan(p.size, y, h), tone, stride)
+                stage?.apply(p, 0, p.size)
+                for (i in 0 until p.size) {
+                    val l = (LUMA_R * p.r[i] + LUMA_G * p.g[i] + LUMA_B * p.b[i]) / BYTE_MAX_F
+                    state.acc.add(i * stride, y, Halation.energy(l))
+                }
+            }
+        }
+        return Halation.build(low, acc0.acc.mean(0))
     }
 
     /** Odszumianie koloru i dehaze na próbkach wiersza [y] (co [stride]-ty piksel), jak na pasach. */
@@ -168,8 +216,11 @@ internal class StripAnalysis(
     private fun toneMask(chroma: ChromaDenoise.Plan?, dehaze: Dehaze.Plan?): ToneMask {
         val stride = min(SAMPLE_STRIDE, ToneMask.Builder(w, h).cellSize)
         val sampler = Sampler(src, stride)
-        val all = Collections.synchronizedList(ArrayList<ToneMask.Builder>())
-        Parallel.forEach(sampler.chunks, { ToneMask.Builder(w, h).also { all.add(it) } }) { builder, chunk ->
+        val tone = Parallel.reduce(
+            sampler.chunks,
+            { ToneMask.Builder(w, h) },
+            { a, b -> a.merge(b) }
+        ) { builder, chunk ->
             sampler.rows(chunk) { y, p ->
                 restoreRow(chroma, dehaze, p, y, stride)
                 for (i in 0 until p.size) {
@@ -177,8 +228,7 @@ internal class StripAnalysis(
                 }
             }
         }
-        for (i in 1 until all.size) all[0].merge(all[i])
-        return all[0].build()
+        return tone.build()
     }
 
     /** Baza wyrazistości z jasności obrazu po odszumianiu, dehaze i korektach (bez ziarna i winiety). */
@@ -190,10 +240,11 @@ internal class StripAnalysis(
         val low = Lowres.forSize(w, h, DetailFilter.CLARITY_TARGET)
         val stride = min(SAMPLE_STRIDE, low.factor)
         val sampler = Sampler(src, stride)
-        val all = Collections.synchronizedList(ArrayList<ClarityState>())
-        Parallel.forEach(
+        val clarity = Parallel.reduce(
             sampler.chunks,
-            { ClarityState(Lowres.Accumulator(low), AdjustmentProcessor(adj)).also { all.add(it) } }
+            { ClarityState(Lowres.Accumulator(low), AdjustmentProcessor(adj)) },
+            { a, b -> a.acc.merge(b.acc) },
+            maxGroups = Parallel.REDUCE_GROUPS_HEAVY
         ) { state, chunk ->
             sampler.rows(chunk) { y, p ->
                 restoreRow(chroma, dehaze, p, y, stride)
@@ -203,8 +254,7 @@ internal class StripAnalysis(
                 }
             }
         }
-        for (i in 1 until all.size) all[0].acc.merge(all[i].acc)
-        return DetailFilter.clarityMap(low, all[0].acc.mean(0))
+        return DetailFilter.clarityMap(low, clarity.acc.mean(0))
     }
 
     private companion object {

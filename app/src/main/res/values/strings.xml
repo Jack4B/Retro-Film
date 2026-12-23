@@ -45,8 +45,9 @@
     <string name="editor_working">Przetwarzanie…</string>
     <string name="tab_film">Film</string>
     <string name="tab_adjust">Korekty</string>
-    <string name="tab_finish">Wykończenie</string>
+    <string name="tab_finish">Efekty</string>
     <string name="finish_reset">Wyzeruj wykończenie</string>
+    <string name="start_update">Zaktualizuj do %1$s</string>
     <string name="exit_title">Zakończyć edycję?</string>
     <string name="exit_message">Zmiany nie zostały zapisane i zostaną utracone.</string>
     <string name="exit_confirm">Zakończ</string>
@@ -56,6 +57,7 @@
     <string name="crop_rotate_right">Obróć w prawo</string>
     <string name="adjust_auto">Auto: popraw światło i kolor</string>
     <string name="adjust_auto_undo">Cofnij auto (wykryto: %1$s)</string>
+    <string name="adjust_prep_inversion">Zdejmij krzywą telefonu</string>
     <string name="adjust_prep">Przygotuj pod film (balans bieli, ekspozycja)</string>
     <string name="adjust_prep_undo">Cofnij przygotowanie pod film</string>
     <string name="scene_portrait">portret</string>
@@ -122,6 +124,26 @@
     <string name="export_quality_label">Jakość JPEG: %1$d%%</string>
     <string name="export_quality_cd">Jakość JPEG przy zapisie</string>
     <string name="export_size_original">Oryginalny rozmiar</string>
+    <string name="export_format_label">Format pliku</string>
+    <string name="export_format_jpeg">JPEG</string>
+    <string name="export_chroma_label">Kolor w pliku</string>
+    <string name="export_chroma_444">4:4:4 (pełny kolor)</string>
+    <string name="export_chroma_420">4:2:0 (mniejszy plik)</string>
+    <string name="export_space_label">Przestrzeń barw</string>
+    <string name="export_space_srgb">sRGB</string>
+    <string name="hdr_chip">HDR %1$s</string>
+    <string name="hdr_chip_cd">HDR ze zdjęcia (gain mapa Ultra HDR) dla tego zdjęcia</string>
+    <string name="hdr_on">Wł.</string>
+    <string name="hdr_off">Wył.</string>
+    <string name="export_format_png16">PNG 16</string>
+    <string name="export_format_heic">HEIC</string>
+    <string name="export_png16_note">PNG 16 bitów bez strat (~10 bitów precyzji z potoku float, gdy bez ramki i bez zmiany rozmiaru). Bez EXIF.</string>
+    <string name="export_heic_note">HEIC 8-bit (koder HEVC urządzenia). Bez EXIF.</string>
+    <string name="raw_loading">Wczytywanie RAW…</string>
+    <string name="export_space_p3">Display P3 (szerszy gamut)</string>
+    <string name="export_exif">Dane aparatu (EXIF, bez GPS)</string>
+    <string name="save_reduced">Za mało pamięci na pełną rozdzielczość – zapisano w mniejszej.</string>
+    <string name="save_sheet_reduced_many">W mniejszej rozdzielczości (za mało pamięci): %1$d</string>
     <string name="film_presets">Presety</string>
     <string name="preset_add_cd">Zapisz jako preset: film, moc i wszystkie korekty</string>
     <string name="preset_save_title">Zapisz preset</string>
@@ -224,6 +246,7 @@
     <string name="adjust_fade">Blaknięcie</string>
     <string name="adjust_grain">Ziarno</string>
     <string name="adjust_vignette">Winieta</string>
+    <string name="adjust_halation">Halacja</string>
     <string name="adjust_group_hsl">Kolory</string>
     <string name="adjust_group_toning">Tonowanie</string>
     <string name="hsl_red">Czerwony</string>
@@ -270,4 +293,33 @@
     <!-- Zapis -->
     <string name="export_done">Zapisano w Pictures/RetroFilm</string>
     <string name="export_failed">Zapis nie powiódł się: %1$s</string>
+    <!-- Redesign: pasek edytora, seria, zapis, domyślne -->
+    <string name="editor_undo">Cofnij</string>
+    <string name="editor_redo">Ponów</string>
+    <string name="editor_before_cd">Pokaż oryginał (przed)</string>
+    <string name="editor_title_series">%1$d z %2$d</string>
+    <string name="series_scope_all">Cała seria</string>
+    <string name="series_scope_one">To zdjęcie</string>
+    <string name="series_scope_label">Zakres zmian</string>
+    <string name="series_thumb_cd">Zdjęcie %1$d z %2$d</string>
+    <string name="series_thumb_own_cd">Zdjęcie %1$d z %2$d, edytowane osobno</string>
+    <string name="series_scope_all_confirm_title">Ustawić dla całej serii?</string>
+    <string name="series_scope_all_confirm_text">Film, korekty, kadr i ramka tego zdjęcia trafią do wszystkich zdjęć. Osobne edycje pozostałych zdjęć zostaną zastąpione.</string>
+    <string name="save_sheet_title">Zapisz zdjęcie</string>
+    <string name="save_sheet_title_many">Zapisz serię (%1$d)</string>
+    <string name="save_sheet_where">JPEG · Pictures/RetroFilm</string>
+    <string name="save_sheet_size">Rozmiar</string>
+    <string name="save_sheet_go">Zapisz</string>
+    <string name="save_sheet_go_many">Zapisz wszystkie (%1$d)</string>
+    <string name="save_sheet_progress">Zapisywanie %1$d z %2$d…</string>
+    <string name="save_sheet_done">Zapisano: %1$d</string>
+    <string name="save_sheet_failed">Nie udało się: %1$d</string>
+    <string name="save_sheet_retry">Ponów nieudane (%1$d)</string>
+    <string name="save_sheet_share">Udostępnij</string>
+    <string name="save_sheet_share_chooser">Udostępnij zdjęcia</string>
+    <string name="save_sheet_as_default">Zapamiętaj jako domyślne</string>
+    <string name="save_sheet_as_default_hint">Jakość, rozmiar, ramka i podpis dla nowych zdjęć</string>
+    <string name="save_sheet_defaults_saved">Zapisano ustawienia domyślne</string>
+    <string name="save_sheet_reset_defaults">Przywróć fabryczne</string>
+    <string name="save_sheet_close">Gotowe</string>
 </resources>

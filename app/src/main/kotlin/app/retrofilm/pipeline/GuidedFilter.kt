@@ -115,7 +115,7 @@ internal class Lowres(val width: Int, val height: Int, val factor: Int) {
      * mają własne instancje, które łączy [merge]; [mean] daje średnią kanału jak [down].
      */
     class Accumulator(val low: Lowres) {
-        private val sums = FloatArray(ACC_CHANNELS * low.w * low.h)
+        private val sums = DoubleArray(ACC_CHANNELS * low.w * low.h)
         private val counts = IntArray(low.w * low.h)
 
         fun add(x: Int, y: Int, a: Float, b: Float = 0f, c: Float = 0f) {
@@ -137,7 +137,7 @@ internal class Lowres(val width: Int, val height: Int, val factor: Int) {
             val out = FloatArray(counts.size)
             for (i in out.indices) {
                 out[i] = when {
-                    counts[i] > 0 -> sums[ACC_CHANNELS * i + k] / counts[i]
+                    counts[i] > 0 -> (sums[ACC_CHANNELS * i + k] / counts[i]).toFloat()
                     i > 0 -> out[i - 1]
                     else -> 0f
                 }
@@ -154,14 +154,23 @@ internal class Lowres(val width: Int, val height: Int, val factor: Int) {
         private const val GREEN_SHIFT = 8
         private const val BYTE_MASK = 0xFF
 
-        /** Współczynnik zmniejszenia tak, by dłuższy bok miał ok. [target] pikseli. */
-        fun forSize(width: Int, height: Int, target: Int): Lowres = Lowres(
-            width,
-            height,
-            max(
-                1,
-                max(width, height) / target
-            )
-        )
+        /** Max komórek lowres (DoubleArray 3× w Accumulator ≈ 6,3 MB przy 512²; R: niżej pod peak 2 grup). */
+        const val MAX_CELLS = 512 * 512
+
+        /**
+         * Współczynnik zmniejszenia tak, by dłuższy bok miał ok. [target] pikseli; O: [w]×[h] ≤ [MAX_CELLS],
+         * inaczej Accumulator alokuje dziesiątki MB (crash realme przy semanticMap).
+         */
+        fun forSize(width: Int, height: Int, target: Int): Lowres {
+            var factor = max(1, max(width, height) / target.coerceAtLeast(1))
+            while (cells(width, height, factor) > MAX_CELLS) factor++
+            return Lowres(width, height, factor)
+        }
+
+        private fun cells(width: Int, height: Int, factor: Int): Long {
+            val w = max(1, (width + factor - 1) / factor)
+            val h = max(1, (height + factor - 1) / factor)
+            return w.toLong() * h
+        }
     }
 }

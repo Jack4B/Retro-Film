@@ -70,6 +70,28 @@ class AutoToggleTest {
         assertEquals("wyłączenie wraca do ustawień z ręczną zmianą", edited, s.adjustments)
     }
 
+    @Test fun prepInversionSliderChangesOnlyToneInversion() = runBlocking {
+        val s = state()
+        s.togglePrep()
+        assertEquals("domyślnie umiarkowane odwrócenie", 0.5f, s.adjustments.toneInversion, 1e-6f)
+        val before = s.adjustments
+        s.updatePrepInversion(0.2f)
+        assertEquals(0.2f, s.adjustments.toneInversion, 1e-6f)
+        assertEquals("balans bieli bez zmian", before.temperature, s.adjustments.temperature, 0.05f)
+        assertTrue("dalej można cofnąć", s.canUndoPrep)
+        s.togglePrep()
+        assertEquals("cofnięcie zdejmuje też odwrócenie", 0f, s.adjustments.toneInversion, 0f)
+    }
+
+    @Test fun manualTemperatureClearsHiddenWhiteOffset() {
+        val a = Adjustments(temperature = 0.2f, whiteDx = 0.01f, whiteDy = -0.01f)
+        val s = state()
+        s.adjustments = a
+        // to samo, co robi suwak temperatury w AdjustPanel
+        s.adjustments = s.adjustments.copy(temperature = 0.3f, whiteDx = 0f, whiteDy = 0f)
+        assertEquals(0f, s.adjustments.whiteDx, 0f)
+    }
+
     @Test fun unsavedEditsAreDetected() {
         val s = state()
         assertFalse(s.hasUnsavedEdits)
@@ -77,5 +99,29 @@ class AutoToggleTest {
         assertTrue(s.hasUnsavedEdits)
         s.adjustments = Adjustments.None
         assertFalse("powrót do wyjściowych ustawień to brak zmian", s.hasUnsavedEdits)
+    }
+
+    @Test fun inversionSliderStaysUsableAfterManualExposureAndKeepsIt() = runBlocking {
+        val s = state()
+        s.togglePrep()
+        s.adjustments = s.adjustments.copy(exposure = -0.7f)
+        assertTrue("suwak zdjęcia krzywej dalej widoczny", s.canAdjustPrepInversion)
+        s.updatePrepInversion(1f)
+        assertEquals(1f, s.adjustments.toneInversion, 1e-6f)
+        assertEquals("ręczna ekspozycja zostaje", -0.7f, s.adjustments.exposure, 1e-6f)
+        s.updatePrepInversion(0.1f)
+        assertEquals(0.1f, s.adjustments.toneInversion, 1e-6f)
+        assertEquals(-0.7f, s.adjustments.exposure, 1e-6f)
+    }
+
+    @Test fun untouchedPrepRecomputesExposureForTheNewInversion() = runBlocking {
+        val s = state()
+        s.togglePrep()
+        s.updatePrepInversion(0f)
+        val e0 = s.adjustments.exposure
+        s.updatePrepInversion(1f)
+        assertEquals(1f, s.adjustments.toneInversion, 1e-6f)
+        assertNotEquals("ekspozycja liczona po zdjęciu krzywej", e0, s.adjustments.exposure)
+        assertTrue("propozycja dalej nałożona", s.canUndoPrep)
     }
 }

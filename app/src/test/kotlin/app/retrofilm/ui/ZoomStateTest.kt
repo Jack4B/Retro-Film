@@ -50,4 +50,12 @@ class ZoomStateTest {
         assertEquals(Offset.Zero, z.offset)
         assertFalse(z.isDetailed)
     }
+
+    @Test fun pinchingBackLeavesDetailMode() {
+        val z = zoomState()
+        z.transform(Offset(500f, 400f), Offset.Zero, 3f)
+        assertTrue(z.isDetailed)
+        z.transform(Offset(500f, 400f), Offset.Zero, 0.4f)
+        assertFalse(z.isDetailed)
+    }
 }

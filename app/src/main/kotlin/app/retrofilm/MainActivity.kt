@@ -23,12 +23,15 @@ import app.retrofilm.core.ui.RetroFilmTheme
 import app.retrofilm.core.ui.ThemeMode
 import app.retrofilm.core.ui.photo.LocalPhotoRenderer
 import app.retrofilm.engine.AppGraph
+import app.retrofilm.feature.settings.UpdateStatus
+import app.retrofilm.perf.CrashLog
 import app.retrofilm.pipeline.SignatureFont
 import app.retrofilm.pipeline.Watermark
 import app.retrofilm.ui.MainScreen
 import app.retrofilm.ui.MainState
 import app.retrofilm.ui.RetroFilmNavHost
 import app.retrofilm.ui.Route
+import app.retrofilm.ui.UpdateHint
 
 class MainActivity : ComponentActivity() {
     /** Stan edycji przeżywa odtworzenie aktywności (obrót ekranu); tworzony raz, bez referencji do aktywności. */
@@ -44,7 +47,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(applicationContext)
         val graph = AppGraph.get(this)
+        if (savedInstanceState == null) {
+            graph.warmUp()
+            graph.autoCheckUpdates()
+        }
         Watermark.installIcon(this)
         val state = holder.state
         setContent {
@@ -56,10 +64,14 @@ class MainActivity : ComponentActivity() {
                 RetroFilmTheme(dynamicColor = dynamicColor, darkTheme = dark) {
                     Surface(modifier = Modifier.fillMaxSize()) {
                         RetroFilmNavHost(graph, dynamicColor, themeMode) { navigate ->
+                            val update by graph.updates.status.collectAsState()
                             MainScreen(
                                 state,
                                 onSettings = { navigate(Route.Settings) },
-                                onDownloadFilms = { navigate(Route.Filters) }
+                                onDownloadFilms = { navigate(Route.Filters) },
+                                update = UpdateHint((update as? UpdateStatus.Available)?.version) {
+                                    navigate(Route.Updates)
+                                }
                             )
                         }
                     }

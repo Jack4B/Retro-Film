@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,13 +24,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -42,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -55,6 +62,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -68,6 +76,8 @@ import app.retrofilm.core.frame.SignatureFitStatus
 import app.retrofilm.pipeline.GeometryMath
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val MinTouch = 48.dp
 private const val CAPTION_ALPHA = 0.55f
@@ -81,33 +91,22 @@ private val CaptionPad = 6.dp
 private const val BADGE_ALPHA = 0.72f
 private val EdgePad = 8.dp
 private val BadgePad = 12.dp
-private val TabHeight = 56.dp
 private val InfoDot = 28.dp
 private val InfoPad = 4.dp
 private const val ZOOM_READOUT_MIN = 1.01f
 private const val INFO_IDLE_ALPHA = 0.28f
-private const val TAB_WEIGHT_PAD = 3f
 private const val INFO_ACTIVE_ALPHA = 0.5f
 private const val INFO_ICON_ALPHA = 0.85f
 private val PanelCorner = 20.dp
 private val PanelElevation = 8.dp
 
-/** Kolejność zakładek jest kolejnością pracy (D15): kadr, korekty, film, wykończenie, ramka. */
-internal enum class EditorTab(val label: Int) {
-    Crop(R.string.tab_crop),
-    Adjust(R.string.tab_adjust),
-    Film(R.string.tab_film),
-    Finish(R.string.tab_finish),
-    Frame(R.string.tab_frame)
-}
-
 /**
  * Edytor: zdjęcie na pierwszym planie (cały obszar), narzędzia w szufladzie na dole (zakładki Kadr / Korekty / Film /
- * Wykończenie / Ramka; poziomo panel z boku).
- * Przycisk „Przed” pokazuje oryginał, szczypanie i dwukrotne dotknięcie przybliżają podgląd; „Zapisz” zapisuje od razu.
+ * Efekty / Ramka; poziomo szyna nawigacji i panel z boku). Nad zakładkami pasek serii (gdy zdjęć jest kilka).
+ * Pasek górny: Cofnij / Ponów, „Przed” (oryginał) i „Zapisz” (otwiera arkusz zapisu).
  */
 @OptIn(ExperimentalMaterial3Api::class)
-@Suppress("LongParameterList") // zdarzenia ekranu przekazywane jawnie
+@Suppress("LongParameterList", "LongMethod") // zdarzenia ekranu przekazywane jawnie; tylko układ, bez logiki
 @Composable
 fun EditorScreen(
     state: MainState,
@@ -132,7 +131,7 @@ fun EditorScreen(
                         )
                     }
                 },
-                title = { PhotoPicker(state, onSelectPhoto) },
+                title = { EditorTitle(state) },
                 actions = { EditorActions(state, showBefore, { showBefore = !showBefore }, onSave) }
             )
         },
@@ -154,9 +153,11 @@ fun EditorScreen(
             )
             if (sideBySide) {
                 // poziomo: podgląd na całą wysokość po lewej, panel zakładek po prawej
+                // szyna nawigacji przy krawędzi, podgląd w środku, panel zakładki z prawej (tablet / poziomo)
                 Row(Modifier.fillMaxSize()) {
+                    EditorRail(tab, { tab = it })
                     PreviewPane(state, showBefore, preview, Modifier.weight(1f).fillMaxHeight())
-                    SidePanel(state, tab, { tab = it }, Modifier.width(panelWidth).fillMaxHeight())
+                    SidePanel(state, tab, onSelectPhoto, Modifier.width(panelWidth).fillMaxHeight())
                 }
             } else {
                 // pionowo: podgląd na cały obszar, panel to szuflada na dole; zdjęcie dopasowuje się nad szufladą
@@ -170,7 +171,8 @@ fun EditorScreen(
                         tab,
                         { tab = it },
                         SheetControl(sheet, { sheet = it }, { sheetPx = it }),
-                        Modifier.align(Alignment.BottomCenter)
+                        Modifier.align(Alignment.BottomCenter),
+                        header = { SeriesStrip(state, onSelectPhoto) }
                     )
                 }
             }
@@ -178,9 +180,9 @@ fun EditorScreen(
     }
 }
 
-/** Panel boczny (układ poziomy): zawartość zakładki z przewijaniem na całą wysokość i pasek zakładek na dole. */
+/** Panel boczny (układ poziomy): pasek serii i zawartość zakładki z przewijaniem; zakładki są w szynie nawigacji. */
 @Composable
-private fun SidePanel(state: MainState, tab: EditorTab, onTab: (EditorTab) -> Unit, modifier: Modifier) {
+private fun SidePanel(state: MainState, tab: EditorTab, onSelectPhoto: (Int) -> Unit, modifier: Modifier) {
     Surface(
         modifier = modifier,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -188,10 +190,10 @@ private fun SidePanel(state: MainState, tab: EditorTab, onTab: (EditorTab) -> Un
         shadowElevation = PanelElevation
     ) {
         Column(Modifier.fillMaxHeight()) {
+            SeriesStrip(state, onSelectPhoto)
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
                 TabContent(state, tab)
             }
-            TabBar(tab, onTab)
         }
     }
 }
@@ -222,6 +224,17 @@ private fun FilmCaption(state: MainState, modifier: Modifier) {
     }
 }
 
+/** Tytuł edytora: przy serii pozycja zdjęcia („2 z 5”), przy jednym zdjęciu pusty (więcej miejsca na akcje). */
+@Composable
+private fun EditorTitle(state: MainState) {
+    if (state.uris.size < 2) return
+    Text(
+        stringResource(R.string.editor_title_series, state.index + 1, state.uris.size),
+        style = MaterialTheme.typography.titleMedium,
+        maxLines = 1
+    )
+}
+
 @Composable
 private fun RowScope.EditorActions(
     state: MainState,
@@ -229,37 +242,47 @@ private fun RowScope.EditorActions(
     onToggleBefore: () -> Unit,
     onSave: () -> Unit
 ) {
-    FilterChip(
-        selected = showBefore,
-        onClick = onToggleBefore,
-        label = { Text(stringResource(R.string.editor_before_toggle)) },
-        modifier = Modifier.padding(end = EdgePad)
-    )
+    val history = state.history
+    IconButton(onClick = state::undo, enabled = !state.busy && history.canUndo) {
+        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = stringResource(R.string.editor_undo))
+    }
+    IconButton(onClick = state::redo, enabled = !state.busy && history.canRedo) {
+        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = stringResource(R.string.editor_redo))
+    }
+    IconToggleButton(checked = showBefore, onCheckedChange = { onToggleBefore() }) {
+        Icon(Icons.Outlined.Compare, contentDescription = stringResource(R.string.editor_before_cd))
+    }
     val many = state.uris.size > 1
     val saveCd = if (many) stringResource(R.string.editor_save_all_cd, state.uris.size) else null
     Button(
         onClick = onSave,
-        enabled = !state.busy && state.signatureStatus() != SignatureFitStatus.TooLong,
-        modifier = Modifier.padding(end = EdgePad).heightIn(min = MinTouch).semantics {
+        enabled = !state.busy,
+        modifier = Modifier.padding(start = 4.dp, end = EdgePad).heightIn(min = MinTouch).semantics {
             saveCd?.let { contentDescription = it }
         }
     ) {
-        val label = if (many) {
-            stringResource(R.string.editor_save_all, state.uris.size)
-        } else {
-            stringResource(R.string.editor_save)
-        }
-        Text(label, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(stringResource(R.string.editor_save), fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
 @Composable
+@Suppress("LongMethod", "CyclomaticComplexMethod") // układ i gesty podglądu, bez logiki
 private fun PreviewPane(state: MainState, showBefore: Boolean, mode: PreviewMode, modifier: Modifier) {
     val cropMode = mode.crop
     val zoom = remember { ZoomState() }
     var showInfo by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.photo, cropMode) { zoom.reset() }
     LaunchedEffect(zoom.isDetailed) { state.updateDetail(zoom.isDetailed) }
+    LaunchedEffect(zoom.scale, zoom.offset, zoom.size, zoom.isDetailed) {
+        if (!zoom.isDetailed || zoom.size.width <= 0) return@LaunchedEffect
+        state.updateZoomViewport(
+            zoom.scale,
+            zoom.offset.x,
+            zoom.offset.y,
+            zoom.size.width,
+            zoom.size.height
+        )
+    }
     val shown = if (showBefore) state.before else state.preview
     val shownNow by rememberUpdatedState(shown)
     val cd = stringResource(if (showBefore) R.string.editor_preview_before_cd else R.string.editor_preview_cd)
@@ -296,17 +319,18 @@ private fun PreviewPane(state: MainState, showBefore: Boolean, mode: PreviewMode
                 translationX = zoom.offset.x
                 translationY = zoom.offset.y
             }
+            val patch = state.detail.patch?.takeIf { it.base === state.preview }
             Image(
                 bitmap = shown.asImageBitmap(),
                 contentDescription = cd,
                 contentScale = ContentScale.Fit,
-                modifier = layer
+                modifier = layer.detailPatch(patch, showBefore, Dim(shown.width, shown.height))
             )
             state.maskOverlay?.let { MaskOverlayImage(it, shown.width, shown.height, layer) }
         }
         if (shown != null && cropMode) ThirdsGrid(shown.width, shown.height)
         if (shown != null) PreviewInfo(state, shown.width, shown.height, zoom, showInfo) { showInfo = !showInfo }
-        if (shown == null || state.busy) CircularProgressIndicator()
+        LoadingIndicator(shown == null || state.busy, state.loadingRaw)
         PreviewBadges(state, showBefore)
         if (mode.filmActions && shown != null) {
             FilmActions(state, mode.onOpenLibrary, Modifier.align(Alignment.TopEnd).padding(top = MinTouch))
@@ -326,6 +350,7 @@ private class PreviewMode(
 @Composable
 private fun BoxScope.PreviewBadges(state: MainState, showBefore: Boolean) {
     if (showBefore) Badge(stringResource(R.string.editor_badge_before), Modifier.align(Alignment.BottomStart))
+    RenderingIndicator(state.rendering && state.preview != null, Modifier.align(Alignment.TopCenter))
     if (state.signatureStatus() == SignatureFitStatus.TooLong) {
         Badge(
             stringResource(R.string.signature_too_long),
@@ -351,7 +376,8 @@ private fun BoxScope.PreviewInfo(
     onToggleInfo: () -> Unit
 ) {
     val photo = state.photo ?: return
-    val (outW, outH) = GeometryMath.outputSize(photo.width, photo.height, state.geometry)
+    val (srcW, srcH) = state.sourceOf(photo)
+    val (outW, outH) = GeometryMath.outputSize(srcW, srcH, state.geometry)
     val exportLong = maxOf(outW, outH)
     val (w, h) = ZoomMath.exportSize(shownW, shownH, exportLong)
     val percent = ZoomMath.percent(Dim(zoom.size.width, zoom.size.height), Dim(shownW, shownH), exportLong, zoom.scale)
@@ -375,6 +401,14 @@ private fun BoxScope.PreviewInfo(
             )
             if (state.preview != null) FilmCaption(state, Modifier)
         }
+    }
+    if (state.photoHasGainMap) {
+        val scope = rememberCoroutineScope()
+        HdrChip(
+            on = state.hdrFromPhoto,
+            onToggle = { scope.launch { state.setHdrFromPhoto(it) } },
+            modifier = Modifier.align(Alignment.TopStart).testTag("hdr-badge")
+        )
     }
     InfoButton(showInfo, onToggleInfo, Modifier.align(Alignment.TopEnd))
 }
@@ -406,30 +440,5 @@ private fun Badge(text: String, modifier: Modifier, color: Color = Color.White) 
         modifier = modifier.padding(BadgePad)
     ) {
         Text(text, color = color, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(BadgePad))
-    }
-}
-
-@Composable
-internal fun TabBar(selected: EditorTab, onSelect: (EditorTab) -> Unit) {
-    Row(Modifier.fillMaxWidth()) {
-        EditorTab.entries.forEach { t ->
-            val on = t == selected
-            val label = stringResource(t.label)
-            // szerokość zakładki proporcjonalna do długości etykiety, żeby „Wykończenie” się mieściło (5 zakładek)
-            Box(
-                Modifier.weight(label.length + TAB_WEIGHT_PAD).heightIn(min = TabHeight)
-                    .selectable(selected = on, role = Role.Tab, onClick = { onSelect(t) }),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    label,
-                    color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
     }
 }

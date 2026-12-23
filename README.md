@@ -39,14 +39,15 @@ neuronowych, z naciskiem na to, żeby wydobyć maksimum z JPEG i nie niszczyć d
 
 ## Instalacja
 
-Wymaga Androida 8.0 lub nowszego. Podpisane pliki APK są w [Releases](https://github.com/Jack4B/Retro-Film/releases/latest). Najwygodniej przez
+Wymaga Androida 8.0 lub nowszego. Podpisane pliki APK są w [Releases](https://github.com/Jack4B/Retro-Film/releases/latest). Kolejne wersje
+zainstalujesz z aplikacji (Ustawienia › Aktualizacje) albo przez
 [Obtainium](https://github.com/ImranR98/Obtainium): dodaj adres `https://github.com/Jack4B/Retro-Film` i aplikacja sama
 będzie sprawdzać nowe wersje.
 
 ## Prywatność
 
-Zdjęcia są przetwarzane wyłącznie na telefonie. Sieć służy tylko do opcjonalnego pobierania pakietów filmów. Aplikacja
-nie wymaga konta, a z zapisanych zdjęć usuwa lokalizację GPS.
+Zdjęcia są przetwarzane wyłącznie na telefonie. Sieć służy tylko do opcjonalnego pobierania pakietów filmów
+i aktualizacji aplikacji z GitHuba. Aplikacja nie wymaga konta, a z zapisanych zdjęć usuwa lokalizację GPS.
 
 ## Dla programistów
 
@@ -67,6 +68,8 @@ Wydania powstają z taga `vX.Y.Z` przez workflow `release.yml`. Zasady pracy: [A
   [Handoff](docs/HANDOFF.md)
 - [Algorytmy](docs/ALGORYTMY.md) · [Przegląd algorytmów](docs/PRZEGLAD-ALGORYTMOW.md) ·
   [Stan algorytmów](docs/STAN-ALGORYTMOW.md) · [Plan: Dodge & Burn](docs/PLAN-DODGE-BURN.md)
+- [Ziarno](docs/ZIARNO.md) · [Ustawienia i zoom](docs/USTAWIENIA-I-ZOOM.md) ·
+  [Changelog wydań](docs/CHANGELOG-TEST-WYDANIA.md)
 - [Specyfikacja ramki](docs/RAMKA-SPEC.md) · [LUT-y](docs/LUTS.md) · [Narzędzia sesji](docs/NARZEDZIA-CLAUDE.md)
 
 ## Licencje

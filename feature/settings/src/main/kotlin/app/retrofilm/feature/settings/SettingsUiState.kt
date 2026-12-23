@@ -59,7 +59,15 @@ data class SettingsUiState(
     val dynamicColor: Boolean = false,
     /** Przełącznik widoczny tylko na API 31+. */
     val dynamicColorSupported: Boolean = supportsDynamicColor(),
-    /** Wersja aplikacji (BuildConfig). */
+    /** Domyślne „HDR ze zdjęcia”; `null` ukrywa wiersz (np. w starszych zrzutach). */
+    val defaultHdrFromPhoto: Boolean? = null,
+    /** K: tryb ramki – true „Ramka na zewnątrz”, false „Oryginalny rozmiar pliku”; `null` ukrywa wybór. */
+    val frameOutward: Boolean? = null,
+    /** Sekcje „Kopia zapasowa” i „Diagnostyka”; `null` je ukrywa. */
+    val tools: SettingsToolsState? = null,
+    /** Aktualizacje aplikacji. */
+    val update: UpdateUiState = UpdateUiState(),
+    /** Wersja aplikacji (aplikacja podaje pełną nazwę zainstalowanego wydania). */
     val versionName: String = BuildConfig.APP_VERSION
 )
 

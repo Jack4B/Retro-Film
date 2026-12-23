@@ -18,6 +18,14 @@ data class Adjustments(
     val temperature: Float = 0f,
     /** Tint −1..1: zielony ↔ magenta (druga oś balansu bieli). */
     val tint: Float = 0f,
+    /**
+     * Reszta automatycznego balansu bieli poza krzywą dzienną: przesunięcie założonej barwy oświetlenia w xy
+     * (zob. [WhiteBalance.matrix]); bez suwaka, zerowana przy ręcznej zmianie temperatury/tintu.
+     */
+    val whiteDx: Float = 0f,
+    val whiteDy: Float = 0f,
+    /** Odwrócenie krzywej tonalnej telefonu 0..1 ([PhoneCurve]) – w trybie „Przygotuj pod film”. */
+    val toneInversion: Float = 0f,
     /** Światła −1..1: minus przywraca szczegóły w jasnych partiach, plus je rozjaśnia. */
     val highlights: Float = 0f,
     /** Cienie −1..1: plus rozjaśnia ciemne partie, minus je pogłębia. */
@@ -32,10 +40,14 @@ data class Adjustments(
     val fade: Float = 0f,
     /** Ziarno filmowe 0..1. */
     val grain: Float = 0f,
-    /** Rozmiar ziarna 0..1 (0,5 = domyślny, więcej = grubsze ziarno). */
+    /** Rozmiar ziarna 0..1 (0,5 = `grainUm` profilu wybranego filmu). */
     val grainSize: Float = DEFAULT_GRAIN_SIZE,
+    /** Id filmu do profilu ziarna (puste = identity). Nie wpływa na [isNeutral] ani na włączenie ziarna. */
+    val grainStockId: String = "",
     /** Winieta 0..1: przyciemnione rogi. */
     val vignette: Float = 0f,
+    /** Halacja 0..1 (I): ciepła poświata wokół świateł ([Halation]); część wykończenia. */
+    val halation: Float = 0f,
     /** Ilość wyostrzania 0..1 (zob. [Sharpener]); 0 = wyłączone. */
     val sharpness: Float = 0f,
     /** Promień wyostrzania 0,5..3 (1 = σ 1 px przy 4000 px dłuższego boku). */
@@ -74,7 +86,10 @@ data class Adjustments(
     /** Maski lokalne (do [LocalMask.MAX_MASKS]) z własnymi korektami, zob. [LocalMask]. */
     val masks: List<LocalMask> = emptyList()
 ) {
-    val isNeutral: Boolean get() = this == None
+    val isNeutral: Boolean get() = if (grainStockId.isEmpty()) this == None else copy(grainStockId = "") == None
+
+    /** Ustawia film dla profilu ziarna bez zmiany siły ani rozmiaru suwaków. */
+    fun withGrainStock(filmId: String): Adjustments = if (grainStockId == filmId) this else copy(grainStockId = filmId)
 
     /** Czy wyostrzanie korzysta z wykrywania twarzy ([SemanticSharpen]). */
     val usesSmartSharpen: Boolean get() = sharpness > 0f && sharpSmart
@@ -97,7 +112,9 @@ data class Adjustments(
         fade = 0f,
         grain = 0f,
         grainSize = DEFAULT_GRAIN_SIZE,
+        grainStockId = "",
         vignette = 0f,
+        halation = 0f,
         sharpness = 0f,
         sharpRadius = SharpenParams.DEFAULT_RADIUS,
         sharpDetail = SharpenParams.DEFAULT_DETAIL,
@@ -121,7 +138,9 @@ data class Adjustments(
         fade = fade,
         grain = grain,
         grainSize = grainSize,
+        grainStockId = grainStockId,
         vignette = vignette,
+        halation = halation,
         sharpness = sharpness,
         sharpRadius = sharpRadius,
         sharpDetail = sharpDetail,
@@ -168,7 +187,7 @@ class AdjustmentProcessor(private val adj: Adjustments) {
     private val m20: Float
     private val m21: Float
     private val m22: Float
-    private val toLinear = FloatArray(BYTE_LEVELS) { srgbToLinear(it / BYTE_MAX) }
+    private val toLinear = FloatArray(BYTE_LEVELS) { srgbToLinear(PhoneCurve.invert(it / BYTE_MAX, adj.toneInversion)) }
     private val encode: FloatArray
 
     private val maskLut: FloatArray
@@ -178,7 +197,7 @@ class AdjustmentProcessor(private val adj: Adjustments) {
 
     init {
         val exposure = 2.0.pow(adj.exposure.toDouble()).toFloat()
-        val wb = WhiteBalance.matrix(adj.temperature, adj.tint)
+        val wb = WhiteBalance.matrix(adj.temperature, adj.tint, adj.whiteDx, adj.whiteDy)
         val m = FloatArray(MATRIX_SIZE) { wb[it] * exposure }
         m00 = m[IDX_00]
         m01 = m[IDX_01]
@@ -215,7 +234,7 @@ class AdjustmentProcessor(private val adj: Adjustments) {
     private val contrast: LuminanceContrast? = if (adj.contrast != 0f) LuminanceContrast(adj.contrast) else null
     private val vignette: VignetteLut? = if (adj.vignette > 0f) VignetteLut(adj.vignette) else null
     private val curves: CurveLut? = if (adj.curves.isNeutral) null else CurveLut(adj.curves)
-    private val hasEffects = adj.vignette > 0f || adj.grain > 0f
+    private val hasEffects = adj.vignette > 0f || adj.grain > 0f || adj.halation > 0f
 
     /** Udział barwy bieżącego piksela w ziarnie (zob. [grainColor]); ustawiany tuż przed [effects]. */
     private var grainColorful = 1f
@@ -277,8 +296,9 @@ class AdjustmentProcessor(private val adj: Adjustments) {
             rgb[2] = encodeLinear(m20 * lr + m21 * lg + m22 * lb)
             chroma?.apply(rgb)
             hsl?.apply(rgb)
-            texture(mask, x * xStep, row)
-            if (hasTone) toneRecovery(mask, x * xStep, row)
+            val gx = span.firstCol + x * xStep
+            texture(mask, gx, row)
+            if (hasTone) toneRecovery(mask, gx, row)
             ends?.apply(rgb)
             contrast?.apply(rgb)
             curves?.apply(rgb)
@@ -294,9 +314,9 @@ class AdjustmentProcessor(private val adj: Adjustments) {
     }
 
     /** Winieta i ziarno na kanałach float: [count] pikseli od indeksu [from] (początek wiersza), położenie [span]. */
-    internal fun effectsPlanes(planes: Planes, from: Int, count: Int, span: PixelSpan) {
+    internal fun effectsPlanes(planes: Planes, from: Int, count: Int, span: PixelSpan, halation: Halation.Map? = null) {
         if (!hasEffects) return
-        val cell = grainCell(span.width, span.totalRows)
+        val cell = grainCell(span.totalCols, span.totalRows)
         var x = 0
         var row = span.firstRow
         for (i in from until from + count) {
@@ -304,7 +324,9 @@ class AdjustmentProcessor(private val adj: Adjustments) {
             rgb[1] = planes.g[i] / BYTE_MAX
             rgb[2] = planes.b[i] / BYTE_MAX
             grainColorful = planes.grainChroma[i]
-            effects(x, row, span.width, span.totalRows, cell)
+            val gx = span.firstCol + x
+            if (halation != null) Halation.apply(rgb, halation.at(gx, row), adj.halation)
+            effects(gx, row, span.totalCols, span.totalRows, cell)
             store(planes, i)
             if (++x == span.width) {
                 x = 0
@@ -325,10 +347,10 @@ class AdjustmentProcessor(private val adj: Adjustments) {
         return toLinear[i] + (toLinear[i + 1] - toLinear[i]) * (v - i).coerceIn(0f, 1f)
     }
 
-    private fun grainCell(width: Int, totalRows: Int): Float = maxOf(
-        GRAIN_CELL_MIN,
-        maxOf(width, totalRows).toFloat() / GRAIN_CELL_DIVISOR * (GRAIN_SIZE_MIN + adj.grainSize * GRAIN_SIZE_SPAN)
-    )
+    private val grainProfile = FilmGrainProfiles.of(adj.grainStockId)
+
+    private fun grainCell(width: Int, totalRows: Int): Float =
+        FilmGrain.cellPx(width, totalRows, adj.grainSize, grainProfile.grainUm)
 
     private fun luma() = LUM_R * rgb[0] + LUM_G * rgb[1] + LUM_B * rgb[2]
 
@@ -418,18 +440,26 @@ class AdjustmentProcessor(private val adj: Adjustments) {
         return FilmGrain.colorfulness(hi - lo)
     }
 
+    private val grainNoise = FloatArray(GRAIN_LAYERS)
+
     private fun effects(x: Int, y: Int, width: Int, rows: Int, cell: Float) {
         if (adj.vignette > 0f) {
-            val nx = (x + HALF) / width * 2f - 1f
-            val ny = (y + HALF) / rows * 2f - 1f
-            val f = vignette?.gain((nx * nx + ny * ny) / 2f) ?: 1f
+            // odległość od osi w pikselach względem połowy przekątnej: koło, nie elipsa (I, audyt efektów)
+            val dx = x + HALF - width / 2f
+            val dy = y + HALF - rows / 2f
+            val f =
+                vignette?.gain((dx * dx + dy * dy) / ((width.toFloat() * width + rows.toFloat() * rows) * HALF * HALF))
+                    ?: 1f
             for (k in 0..2) rgb[k] *= f
         }
         if (adj.grain > 0f) {
-            val stops = FilmGrain.stops(luma().coerceIn(0f, 1f), adj.grain)
-            val common = FilmGrain.luma(x, y, cell)
+            val stops = FilmGrain.stops(luma().coerceIn(0f, 1f), adj.grain, grainProfile.sigmaEv)
+            FilmGrain.pixel(x, y, cell, grainNoise, grainProfile)
             for (k in 0..2) {
-                rgb[k] *= FilmGrain.gain(stops, FilmGrain.mix(common, FilmGrain.chroma(x, y, cell, k), grainColorful))
+                rgb[k] *= FilmGrain.gain(
+                    stops,
+                    FilmGrain.mix(grainNoise[0], grainNoise[k + 1], grainColorful, grainProfile.chromaShare)
+                )
             }
         }
     }
@@ -442,6 +472,7 @@ class AdjustmentProcessor(private val adj: Adjustments) {
     private fun to8(v: Float): Int = (v * BYTE_MAX + HALF).toInt().coerceIn(0, BYTE_LEVELS - 1)
 
     companion object {
+        private const val GRAIN_LAYERS = 4
         const val KNEE = 0.8f
         private const val SHADOW_EV = 2.0f
         internal const val HIGHLIGHT_EV = 1.2f
@@ -475,10 +506,6 @@ class AdjustmentProcessor(private val adj: Adjustments) {
         private const val FADE_LIFT = 0.12f
         private const val FADE_TOP = 0.06f
         private const val FADE_DESAT = 0.2f
-        private const val GRAIN_CELL_MIN = 0.7f
-        private const val GRAIN_CELL_DIVISOR = 1200f
-        private const val GRAIN_SIZE_MIN = 0.6f
-        private const val GRAIN_SIZE_SPAN = 2f
         private const val HASH_X = 374761393
         private const val HASH_Y = 668265263
         private const val HASH_SALT = 1442695041
@@ -577,7 +604,14 @@ class AdjustmentProcessor(private val adj: Adjustments) {
 }
 
 /** Położenie porcji pikseli w obrazie: szerokość wiersza, pierwszy wiersz i liczba wierszy całego obrazu. */
-data class PixelSpan(val width: Int, val firstRow: Int = 0, val totalRows: Int = 1)
+data class PixelSpan(
+    val width: Int,
+    val firstRow: Int = 0,
+    val totalRows: Int = 1,
+    /** Kafel (I): pierwsza kolumna porcji i szerokość całego obrazu (winieta, ziarno, mapy w niskiej rozdz.). */
+    val firstCol: Int = 0,
+    val totalCols: Int = width
+)
 
 /** Nakłada [Adjustments] na bitmapę (nowa bitmapa ARGB_8888, źródło bez zmian). */
 object AdjustmentsApplier {

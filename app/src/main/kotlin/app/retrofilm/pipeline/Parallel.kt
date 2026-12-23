@@ -13,8 +13,12 @@ import java.util.concurrent.atomic.AtomicInteger
  * ([MAX_WORKERS]), bo każdy kawałek ma własne bufory robocze (pamięć na telefonie).
  */
 internal object Parallel {
-    private const val MAX_WORKERS = 4
+    private const val MAX_WORKERS = 8
     private const val CHUNK = 1 shl 18
+    internal const val REDUCE_GROUPS = 8
+
+    /** R: ścieżki z Lowres.Accumulator – max 2 grupy, żeby peak nie był 8×~10 MB. */
+    internal const val REDUCE_GROUPS_HEAVY = 2
 
     val workers: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, MAX_WORKERS)
 
@@ -27,17 +31,19 @@ internal object Parallel {
     }
 
     /** Wywołuje [body] dla kawałków 0 until [count]; kawałki rozdzielane dynamicznie między wątki. */
-    fun forEach(count: Int, body: (Int) -> Unit) = forEach(count, { }, { _, i -> body(i) })
+    fun forEach(count: Int, body: (Int) -> Unit): Unit = forEach(count, { }, workers) { _, i -> body(i) }
 
     /**
      * Jak [forEach], ale każdy wątek dostaje własny stan z [newState] (np. [AdjustmentProcessor], który ma bufory
      * robocze i nie jest bezpieczny wątkowo).
      */
-    fun <S> forEach(count: Int, newState: () -> S, body: (S, Int) -> Unit) {
-        val threads = minOf(workers, count)
+    fun <S> forEach(count: Int, newState: () -> S, maxThreads: Int = workers, body: (S, Int) -> Unit) {
+        val threads = minOf(workers, count, maxThreads)
         if (threads <= 1 || insideWorker.get()) {
             val state = newState()
-            for (i in 0 until count) body(state, i)
+            val serial = { for (i in 0 until count) body(state, i) }
+            // limit wątków z budżetu pamięci (I): zagnieżdżone pętle też zostają w tym wątku
+            if (maxThreads < workers && !insideWorker.get()) asWorker(serial) else serial()
             return
         }
         val next = AtomicInteger()
@@ -72,6 +78,32 @@ internal object Parallel {
         null
     } catch (e: ExecutionException) {
         e.cause ?: e
+    }
+
+    /**
+     * Redukcja deterministyczna: kawałki 0 until [count] dzielone są na stałe grupy ([REDUCE_GROUPS], niezależnie od
+     * liczby wątków i harmonogramu), każda grupa ma własny akumulator z [newAcc] i przetwarza swoje kawałki po kolei,
+     * a akumulatory łączone są przez [merge] w kolejności grup. Dzięki temu suma zmiennoprzecinkowa jest bit w bit
+     * taka sama przy każdym uruchomieniu i na każdym telefonie (dynamiczne [forEach] z akumulatorem na wątek dawało
+     * różny skład sum).
+     */
+    fun <A> reduce(
+        count: Int,
+        newAcc: () -> A,
+        merge: (into: A, other: A) -> Unit,
+        maxGroups: Int = REDUCE_GROUPS,
+        body: (A, Int) -> Unit
+    ): A {
+        val groups = minOf(maxGroups, REDUCE_GROUPS, count).coerceAtLeast(1)
+        val accs = List(groups) { newAcc() }
+        forEach(groups) { g ->
+            val from = g * count / groups
+            val to = (g + 1) * count / groups
+            for (i in from until to) body(accs[g], i)
+        }
+        val first = accs[0]
+        for (g in 1 until groups) merge(first, accs[g])
+        return first
     }
 
     /** Dzieli indeksy 0 until [count] na zakresy po [CHUNK] elementów i wywołuje [body] z zakresem [from, to). */

@@ -1,3 +1,105 @@
+# Przegląd algorytmów: redesign UI (2026-11-04)
+
+> Przegląd na gałęzi `redesign/ui-implementation`. **Żaden algorytm nie został zmieniony**: redesign dotyka tylko UI
+> i stanu (`ui/`, `settings/`); `exportAll` dostał tylko listę indeksów do ponowienia. To przegląd statyczny kodu
+> (czytanie źródeł i KDoc), bez nowych pomiarów. Starsze sekcje (§0 i dalej, stan 1.1.12) zostają bez zmian, niżej.
+
+## R1. Pięć najważniejszych ustaleń
+
+| # | Ustalenie | Plik | Waga | Rekomendacja (do decyzji, nie wdrożone) |
+|---|---|---|---|---|
+| 1 | `LutMemoryCache` to `LinkedHashMap(accessOrder = true)` bez synchronizacji. `get()` w trybie dostępu **modyfikuje** mapę. `EngineFilmEngine.load` woła go z podglądu, miniatur i eksportu (różne korutyny na `Dispatchers.Default`). | core/engine/LutMemoryCache.kt | wysoka (rzadki crash `ConcurrentModificationException` / uszkodzone LRU) | `@Synchronized` na metodach albo `Mutex` w `EngineFilmEngine.load` |
+| 2 | Analiza pasmowa (`StripAnalysis.globalSums`, `dehazeGain`, maski) zbiera sumy `Float` w akumulatorach na wątek. Kawałki są przydzielane dynamicznie (`AtomicInteger`), więc skład sum i kolejność `merge` zależą od harmonogramu. To przeczy zapewnieniu „wynik nie zależy od liczby wątków” w `Parallel`. | pipeline/StripAnalysis.kt, GuidedFilter.kt (Accumulator) | średnia (różnice na najmłodszych bitach, niedeterministyczne goldeny na wielu rdzeniach) | akumulator na kawałek (nie na wątek) i scalanie w kolejności indeksu albo sumy `Double` |
+| 3 | Eksport ze zmniejszaniem (`ExportPipeline.resize`) robi pełną kopię `IntArray` źródła, a `Resampler` dokłada bufor pośredni `dw×sh` i wynik. Dla 50 MP to ~200 MB + ~100 MB. `Resampler` działa jednowątkowo, a wagi budowane przez `ArrayList<Float>` (boxing). Skalowanie odbywa się w gamma sRGB, nie w świetle liniowym. | pipeline/ExportPipeline.kt, Resampler.kt | średnia (OOM i czas zapisu serii na słabszych telefonach) | pasy przez `Parallel.rows`, `FloatArray` na wagi, opcjonalnie liniowe światło (było w planie §0 p. 4) |
+| 4 | GLES ładuje cały obraz jako jedną teksturę 2D. `check(width <= GL_MAX_TEXTURE_SIZE)` rzuca wyjątek i dopiero fallback przechodzi na CPU (wolno), bez kafelkowania. Sprzętowe `GL_LINEAR` na teksturze 3D RGBA8 ma na wielu GPU wagi 8-bitowe, więc wynik ≠ CPU/AGSL (trójliniowa float) i nie ma trybu czworościennego. | core/engine/GlesLutEngine.kt | średnia (API 26–32: duże zdjęcia → wolny CPU; drobne różnice podgląd ↔ zapis między backendami) | kafelkowanie po `GL_MAX_TEXTURE_SIZE`, interpolacja w shaderze (`texelFetch`) jak w AGSL |
+| 5 | `FaceFinder` używa przestarzałego `android.media.FaceDetector`: tylko twarze frontalne, RGB_565, 480 px. Pośrednie bitmapy (`scaled`, `small`) nie są zwalniane. Od twarzy zależą wyostrzanie semantyczne i ochrona skóry w Auto WB, więc pominięte twarze (profil, małe) dają mocniejsze wyostrzenie skóry. | ui/FaceFinder.kt | niska–średnia (jakość portretów) | `recycle()` pośrednich bitmap; rozważyć ML Kit Face Detection (offline, bundled) jako opcję |
+
+## R2. Przegląd modułów
+
+Kolumny: plik, jak działa, poprawność, wydajność, ryzyka, rekomendacje. Ocena poprawności dotyczy logiki widocznej
+w kodzie i istniejących testów (goldeny silnika, straż regresji suwaków w CI).
+
+### Silnik filmów (LUT)
+
+| Plik | Jak działa | Poprawność | Wydajność | Ryzyka | Rekomendacje |
+|---|---|---|---|---|---|
+| core/engine/Lut.kt, LutCatalog.kt | Surowa siatka RGB8/RGB16 (r najszybciej); katalog JSON, HaldCLUT PNG 144³ | dobra; rozmiar weryfikowany z długości | 144³ RGB8 ≈ 9 MB/film | RGB16 dwukrotnie więcej RAM | — |
+| core/engine/CpuLut.kt | Trójliniowa (domyślnie) lub czworościenna na float, mieszanie z intensywnością, zaokrąglenie | poprawna; czworościenna ma 6 przypadków i jest kompletna | jednowątkowa pętla; indeksy liczone 3× (na kanał) | wolny fallback dla dużych zdjęć | policzyć indeksy raz na piksel; pasy przez `Parallel` |
+| core/engine/AgslLutEngine.kt | LUT spakowany w kafle 2D (AGSL bez 3D), interpolacja w shaderze, cache kafli | poprawna (środki tekseli +0,5) | GPU, szybka | API 33+ | — |
+| core/engine/GlesLutEngine.kt | EGL pbuffer + FBO, tekstura 3D RGBA8, `GL_LINEAR` | poprawna z dokładnością sprzętu | szybka, ale kontekst EGL tworzony na każde wywołanie | zob. R1 #4 | kafle, reuse kontekstu |
+| core/engine/LutEngineFactory.kt | AUTO: AGSL → GLES → CPU, `FallbackLutEngine` | dobra | — | ciche przejście na CPU bez telemetrii | log/stat backendu w raporcie wydajności |
+| core/engine/LutMemoryCache.kt | LRU bajtowy (3 filmy 144³) | logika LRU dobra | — | **brak synchronizacji** (R1 #1) | synchronizacja |
+| core/engine/LutAffineFit.kt | MNK: LUT → macierz afiniczna 3×4 do taniego podglądu | poprawna | tania | podgląd ≠ wynik dla filmów nieliniowych (z założenia) | — |
+
+### Potok korekt (pasy)
+
+| Plik | Jak działa | Poprawność | Wydajność | Ryzyka | Rekomendacje |
+|---|---|---|---|---|---|
+| pipeline/StripPipeline.kt, StripAnalysis.kt | Analiza w niskiej rozdzielczości → pasy z zapasem (halo) → wszystkie etapy na float → jedna kwantyzacja z ditheringiem | koncepcja bardzo dobra (brak pośrednich zaokrągleń) | pamięć stała względem rozmiaru; `synchronized(src)` na `getPixels` serializuje odczyt | niedeterminizm sum (R1 #2) | akumulator na kawałek |
+| pipeline/Parallel.kt | Pula ≤ 4 wątków, dynamiczny przydział, wywołania zagnieżdżone sekwencyjnie | poprawna, czeka na wszystkie po błędzie | dobra | maks. 4 wątki niezależnie od rdzeni | — |
+| pipeline/Adjustments.kt (AdjustmentProcessor) | Ekspozycja, kontrast, światła/cienie, biele/czernie, temperatura, HSL, krzywa, maski na planach float | dobra; neutralne omijane (goldeny filmu bez zmian) | największy plik (688 linii), liczne tablice | złożoność utrzymania | dalszy podział na etapy |
+| pipeline/ToneMask.kt, HighlightRecovery.kt, TextureBoost.kt | Baza jasności filtrem prowadzonym; kompresja bazy w log-jasności + detal w 2 skalach (Durand–Dorsey / local Laplacian) | dobra; brak halo dzięki filtrowi prowadzonemu | niska rozdzielczość bazy, tanio | — | — |
+| pipeline/ToneCurve.kt | PCHIP (Fritsch–Carlson), monotoniczny | poprawna | tablica LUT 1D | — | — |
+| pipeline/WhiteBalance.kt | Bradford w liniowym świetle, mired względem D65, tint prostopadle | poprawna | macierz 3×3 | — | — |
+| pipeline/AutoWhiteBalance.kt, AutoEnhance.kt, SceneAnalysis.kt | Shades of gray (p = 2) na pikselach „usable”, siła 50% z pewnością i dominacją, ochrona odcienia skóry, siatka temp/tint | rozsądna heurystyka; `hueOf` bez zawijania 0/360° (skóra ~55°, więc bez skutku) | próbka niskiej rozdzielczości | dominanty barwne (zachód słońca) tłumione heurystyką | Grey-Edge jako opcja (w planie) |
+| pipeline/ColorGrade.kt, OkLab.kt, SplitToning.kt, HslMixer.kt | Nasycenie/vibrance, tonowanie i mikser w OKLab, mapowanie gamutu przez bisekcję chromy | poprawna, percepcyjnie stała jasność | tablice gamma | — | — |
+| pipeline/GamutMapper.kt, ColorPolicy.kt | P3 → sRGB z mapowaniem w OKLab, surowe bajty z `copyPixelsToBuffer`, wykrycie kolejności bajtów | poprawna (pomiar A0: odcień 0°) | pasy po 64 wiersze | zależność od kolejności bajtów (sprawdzana sondą) | — |
+| pipeline/ChromaDenoise.kt, LumaDenoise.kt, GuidedFilter.kt | YCbCr, filtr prowadzony w niskiej skali; luma z progiem z szumu Immerkaera | poprawna; luma to najsłabszy moduł (znane) | liniowa | wygładza drobną teksturę | (plan B3, odłożony) |
+| pipeline/ChromaEdge.kt | Odtworzenie krawędzi chromy po 4:2:0 | dobra | tania | — | — |
+| pipeline/Dehaze.kt | Dark channel prior + filtr prowadzony transmisji, kompensacja jasności | poprawna | niska rozdzielczość | niebo/jasne płaszczyzny (znana słabość DCP) | haze-lines (plan) |
+| pipeline/Deband.kt, Dither.kt | Odbandowanie przed filmem; TPDF ±0,5 poziomu | poprawne, deterministyczne | tanie | — | — |
+| pipeline/Sharpener.kt, SharpenPlanner.kt, SemanticSharpen.kt, DetailFilter.kt, Convolution.kt | USM/dekonwolucja na jasności, promień od dłuższego boku, maska krawędzi, tensor struktury (włosy), twarze | dobra; podgląd = zapis | rozdzielne sploty | zależność od `FaceFinder` (R1 #5) | — |
+| pipeline/FilmGrain.kt | Szum Gaussa filtrowany na torusie 512², 2 oktawy, amplituda Selwyna p(1−p), mnożnik w świetle liniowym, skorelowane kanały | poprawna i deterministyczna | kafle lazy (2×1 MB) | — | — |
+| pipeline/LocalMask.kt | Maski liniowa/radialna z własnymi korektami | poprawna | tania | brak pędzla (znane) | — |
+
+### Geometria, rozmiar, ramka, zapis
+
+| Plik | Jak działa | Poprawność | Wydajność | Ryzyka | Rekomendacje |
+|---|---|---|---|---|---|
+| pipeline/Geometry.kt, Perspective.kt, BicubicWarp.kt, CropFit.kt | Kamera otworkowa (pion/poziom), Catmull–Rom 16 próbek, największy kadr w czworokącie | poprawna | 16 próbek/piksel – najdroższy etap geometrii | nadstrzał przycinany | — |
+| pipeline/Resampler.kt | Lanczos-3 rozdzielny, jądro rozciągnięte przy zmniejszaniu | poprawny (bez aliasingu) | jednowątkowy, boxing wag | R1 #3 | R1 #3 |
+| pipeline/ExportPipeline.kt | sRGB → korekty → film → wykończenie → ramka → (rozmiar + lekkie wyostrzenie) → JPEG, MediaStore z `IS_PENDING` | poprawna kolejność; sprzątanie wpisu po błędzie | pełne kopie bitmap między etapami | pamięć przy 50 MP | przetwarzanie pasami także w kroku rozmiaru |
+| pipeline/PhotoLoader.kt, ExifOrientation.kt | Dekodowanie z próbkowaniem do maxSide, orientacja EXIF na pikselach, zachowany profil | poprawna | — | — | — |
+| pipeline/FrameRenderer.kt, core/frame/FrameGeometry.kt, TightFrame.kt, Watermark.kt | Płótno ramki, podpis z kontrolą długości, znak wodny z QR v3-M | poprawna | rysowanie Canvas | QR stałego rozmiaru | — |
+| core/export/JpegMetadata.kt | Przepisywanie segmentów APP (EXIF/ICC) w JPEG | poprawna dla typowych plików | strumieniowo | nietypowe markery (np. bez EOI) | testy z plikami brzegowymi |
+
+## R4. Poprawki (gałąź fix/algorithms, 2026-11-04)
+
+**Korekta ustalenia #1:** w R1 przesadziłem. `LutMemoryCache` był już `@Synchronized`, więc wyścigu na mapie nie było. Prawdziwy problem to podwójne, równoległe dekodowanie tego samego LUT-a. Teraz każde id ładuje się raz, a pozostali czekają na wynik.
+
+| # | Poprawka | Efekt |
+|---|---|---|
+| a | LutMemoryCache: jedno ładowanie na id | brak zduplikowanych dekodowań (test współbieżności) |
+| b | Determinizm: `Parallel.reduce` ze stałymi grupami, sumy Double | identyczny wynik niezależnie od liczby wątków |
+| c | Resampler pasami, równolegle, w świetle liniowym (tylko eksport) | pamięć robocza ok. 35 MB zamiast ok. 250 MB; podgląd filtruje w sRGB (`resizeEncoded`), bez kosztu linearyzacji |
+| d | GLES: kafle do `GL_MAX_TEXTURE_SIZE`, hurtowy transfer, trwały kontekst EGL, LRU 2 tekstur LUT | brak awarii na >4K; interpolacja bez zmian; AGSL dalej pierwszy |
+| e | FaceFinder: zwalnianie bitmap pomocniczych; test bezpiecznego fallbacku bez twarzy | brak wycieku; ML Kit odrzucony (ok. 6,9 MB, telemetria Firebase datatransport łamie zasadę offline); zostaje `android.media.FaceDetector` |
+
+**Pomiar na urządzeniu** (realme RMX5085, Mali-G720, tolerancja 2):
+
+| Backend | max diff | render 12 MP | upload LUT 33/65/144 |
+|---|---|---|---|
+| AGSL | 1 | 172 ms | 13/33/287 ms |
+| GLES3 | 1 | 2406 ms | 17/70/603 ms |
+| CPU | 0 | 3933 ms | — |
+
+**Wydajność podglądu i miniatur** (`PerfTimingTest`, emulator CI API 34 x86_64, build debug, zdjęcie 4000×3000):
+
+| Pomiar | main @ cb0e3e9 | fix/algorithms |
+|---|---|---|
+| skalowanie podglądu do 1280 | 4556 ms | 616 ms |
+| siatka 11 miniatur (zimno) | 15169 ms | 5495 ms |
+| mediana nałożenia filmu (1280) | 1773 ms | 1691 ms |
+
+Co jeszcze się zmieniło: miniatury mają LRU dla 3 ostatnich zdjęć (powrót do zdjęcia nie renderuje ich ponownie). Podgląd działa w trybie latest-wins: zmiany scalają się co 16 ms, a przestarzały render zostaje porzucony (`ensureActive`). Historia cofania trzyma tylko parametry `PhotoEdit`, bez bitmap. Najbardziej prawdopodobna przyczyna wolniejszego APK redesignu: był to build debug (debuggable, ograniczony JIT/AOT), a oryginał był release. Dlatego prerelease zawiera też APK typu release.
+
+## R3. Czego ten przegląd nie obejmuje
+
+Nie mierzono czasu ani jakości na urządzeniach (§0 i dalej mają wcześniejsze pomiary). Nie zmieniono żadnego progu ani
+stałej. Rekomendacje z R1 wymagają osobnego PR z testami goldenów.
+
+---
+
 # Przegląd algorytmów: ocena jakości i plan ulepszeń
 
 Pierwotny przegląd: wersja 1.0.3 (potok pasmowy), autor: Claude, na prośbę Jack4B po uwadze, że światła „nadal wyglądają
@@ -101,7 +203,7 @@ przy −100% pozwoli wybrać między: wzmocnieniem struktury, barwy, ochroną pr
 | Dehaze | DCP (He 2009) + filtr prowadzony, duża łatka, ω 0,85 | 3,5 | PSNR na sztucznej mgle +1…+9 dB na wszystkich 9 zdjęciach; słabość: białe obiekty i niebo (DCP); alternatywa: haze-lines (Berman 2016) | bez zmian (haze-lines niewdrożone) |
 | Odszumianie koloru | filtr prowadzony Cb/Cr z jasnością jako przewodnikiem | 3,5 | błąd chrominancji −50…−80%; działa dobrze, nie modeluje szumu zależnego od sygnału | dodane odtworzenie krawędzi chromy 4:2:0 (B4, 1.0.5) |
 | Odszumianie jasności | filtr prowadzony, eps = (σk)², σ Immerkaera | 2,5 | to wygładzanie, nie denoiser: efekt „plastiku”, σ globalne (zawyżone na teksturach), stałe w jasności; stan wiedzy: NLM/BM3D/falki + stabilizacja wariancji | bez zmian: B3 (DQT + NLM) odłożone, na JPEG z telefonów zysk znikomy; nadal najsłabszy moduł |
-| Ziarno | model kryształów srebra, amplituda √(p(1−p)), tekstura Gaussa | 4 | wygląd dobry; fizycznie dokładniejszy jest model Boolean (Newson 2017), ale kosztowny | **zmienione (1.1.11–1.1.12)**: kanały silnie skorelowane (szum barwny 16%), szare zdjęcia i odcień filmu dają ziarno prawie szare; zob. §3a H |
+| Ziarno | model kryształów srebra, amplituda √(p(1−p)), tekstura Gaussa | 4 | wygląd dobry; fizycznie dokładniejszy jest model Boolean (Newson 2017), ale kosztowny | **zmienione (1.1.11–1.1.12 + S)**: korelacja kanałów i B&W (1.1.12); profile emulsji i σ z karty (S) — [ZIARNO.md](ZIARNO.md), §3a H |
 | Winieta | cos⁴ | 4 | | bez zmian |
 | Dithering | TPDF ±0,5, jedna kwantyzacja na końcu korekt | 5 | | bez zmian; dochodzi odbandowanie przed filmem (A2) |
 | Silnik filmów | LUT 3D, domyślnie trójliniowy, wynik 8-bit | 3,5 | tetrahedralna jest w kodzie, ale nieużywana domyślnie; wynik filmu kwantyzowany do 8 bitów bez ditheringu przed korektami | częściowo: `Deband` przed filmem (A2, ≤ ±3 poziomy tylko na płaskich gradientach); LUT nadal 8-bit, trójliniowy domyślnie |
@@ -124,7 +226,7 @@ przy −100% pozwoli wybrać między: wzmocnieniem struktury, barwy, ochroną pr
 | 7 | **Odszumianie jasności**: model szumu zależny od sygnału (Poisson–Gaussa: σ²(y) = a·y + b), lokalne σ, NLM-lite lub falki ze stabilizacją wariancji (GAT) | ostatni słaby moduł | 2–3 PR | średnie (czas) | ❌ odłożone (B3: niski zysk na JPEG z telefonów) |
 | 8 | Maski: luminancja, zakres koloru, pędzel z krawędzią z filtru prowadzonego | najczęściej używane narzędzie pro | 2 PR | niskie | ❌ niewdrożone |
 | 9 | Dehaze: A z regionu nieba, opcjonalnie haze-lines | dehaze na niebie i bieli | 1–2 PR | średnie | 🟡 ochrona nieba i kompensacja jasności są; haze-lines nie |
-| 10 | Ziarno: parametry z metadanych filmu, opcjonalny model Boolean | autentyczność | 2 PR | niskie | 🟡 ziarno poprawione w 1.1.11–1.1.12 (zob. §3a H); parametry z metadanych filmu i model Boolean nie |
+| 10 | Ziarno: parametry z metadanych filmu, opcjonalny model Boolean | autentyczność | 2 PR | niskie | 🟢 profile emulsji z kart (S, [ZIARNO.md](ZIARNO.md)); 🟡 model Boolean nadal odłożony |
 | 11 | Auto WB Grey-Edge, Auto-tone z krzywą S ważoną twarzami | lepsze „Auto” | 1 PR | niskie | 🟡 Auto ze sceną (skóra, niebo) jest; Grey-Edge nie wdrożony |
 
 Proponowana kolejność (z 1.0.3): 1 → 2 → 7 → 4 → 3 → reszta; wykonano 1 i 2, pozycja 7 odłożona. Każda zmiana z raportem jakości na zdjęciach stockowych i testem
@@ -224,6 +326,8 @@ w potoku float, między korektami a wykończeniem.
 6. Reszta: tetrahedral LUT 16-bit, szeroki gamut, maski, dehaze, ziarno.
 
 ### H. Ziarno filmowe (przegląd z 2026-10-27, po zgłoszeniu kolorowego ziarna na Polaroidzie)
+
+**Stan (S, 2026-11-06):** parametry z kart technicznych są w kodzie (`FilmGrainProfiles`). Suwak 100% = σ z `gEq`, wybór filmu nie włącza ziarna, warianty LUT dziedziczą rodzica. Dokumentacja: [ZIARNO.md](ZIARNO.md). Model Boolean nadal odłożony.
 
 Zgłoszenie: na zdjęciu czarno-białym z odcieniem filmu (Polaroid) ziarno wychodziło kolorowe. Przyczyna: model dawał
 każdemu kanałowi RGB niezależny szum barwny (44% wariancji), a wykrywanie „czarno-białego” (1.1.11) miało wąski próg,
