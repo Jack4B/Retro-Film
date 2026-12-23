@@ -62,7 +62,10 @@ class HighlightRollOffTest {
             val ok = OkLab().also { it.fromRgb(FloatArray(3) { k -> c[k] / 255f }) }
             return OkLab.hueDegrees(ok.lab[1], ok.lab[2])
         }
-        val out = process(light, Adjustments(highlights = 1f))
-        assertEquals("odcień po światłach +100%", hueDeg(light), hueDeg(out), 6f)
+        for (amount in listOf(0.25f, 0.5f, 1f)) {
+            val out = process(light, Adjustments(highlights = amount))
+            assertEquals("odcień po światłach +$amount", hueDeg(light), hueDeg(out), 4f)
+            assertTrue("światła +$amount nie bielą zachodu: ${chroma(out)}", chroma(out) > 0.03f)
+        }
     }
 }

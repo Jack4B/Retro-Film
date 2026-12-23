@@ -410,7 +410,9 @@ class AdjustmentProcessor(private val adj: Adjustments) {
         val s = 1f + (1f - keep) * (m - 1f) + chromaBoost
         val y = if (shadowLift > 1f && m > 1f && mask != null) liftedLuma(own, m, layers[1]) else own * m
         for (k in 0..2) rgb[k] = (y + (rgb[k] - own) * s).coerceAtLeast(0f)
-        fitPeak(rgb, y)
+        // kolor ponad bielą oddaje część rozjaśnienia, żeby zachód słońca nie zbielał; szarości bez zmian
+        val peak = maxOf(rgb[0], rgb[1], rgb[2])
+        fitPeak(rgb, if (peak > 1f) y * (1f - TONE_KEEP_COLOR + TONE_KEEP_COLOR / peak) else y)
     }
 
     /** Tekstura: detal średniej skali z [ToneMask], przed cieniami i światłami (maska opisuje jasność sprzed nich). */
@@ -501,6 +503,7 @@ class AdjustmentProcessor(private val adj: Adjustments) {
         private const val TONE_BOOST_CAP = 4f
         private const val TONE_KEEP_DARKEN = 0.9f
         private const val TONE_KEEP_LIFT = 0.6f
+        private const val TONE_KEEP_COLOR = 0.75f
         private const val TONE_MIN_BASE = 0.02f
         private const val TONE_RATIO_MIN = 0.25f
         private const val TONE_RATIO_MAX = 4f
