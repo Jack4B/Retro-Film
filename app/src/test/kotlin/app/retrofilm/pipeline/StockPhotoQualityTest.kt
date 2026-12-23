@@ -140,7 +140,9 @@ class StockPhotoQualityTest {
                     "${nlm.joinToString("/") { f1(it) }} dB (siła 25/50/75/100%), $ms ms na wątek"
             )
             // filtr prowadzony ma tu eps dobrany do znanego oryginału; różnica do 0,3 dB to remis
-            if (nlm.max() < guided.max() - DENOISE_TIE_DB) failures += "$name: NLM gorszy od filtra prowadzonego przy σ $sigma"
+            if (nlm.max() < guided.max() - DENOISE_TIE_DB) {
+                failures += "$name: NLM gorszy od filtra prowadzonego przy σ $sigma"
+            }
         }
     }
 
