@@ -22,6 +22,7 @@ Prerelease’y na gałęzi **`test`** (nie `main`). APK: GitHub → Releases. Da
 | [v-test-2026-11-05-Q](https://github.com/Jack4B/Retro-Film/releases/tag/v-test-2026-11-05-Q) | RetroFilm-Q-release.apk | Double-tap: jedno lądowanie (`awaitingRoi` / ramka 1280) |
 | [v-test-2026-11-05-R](https://github.com/Jack4B/Retro-Film/releases/tag/v-test-2026-11-05-R) | RetroFilm-R-release.apk | Live ROI pan/zoom; twarze z pełnego kadru→ROI; peak Accumulator ↓; bez okna 2560 |
 | [v-test-2026-11-06-S](https://github.com/Jack4B/Retro-Film/releases/tag/v-test-2026-11-06-S) | RetroFilm-S-release.apk | Ziarno wg kart technicznych (profil emulsji; 100% = σ z karty; film nie włącza ziarna) |
+| [v1.2.0](https://github.com/Jack4B/Retro-Film/releases/tag/v1.2.0) | app-release.apk | Pierwsze stabilne wydanie z `test` (zmiany A–S), podpisane kluczem wydań: aktualizacje w aplikacji, Ustawienia w grupach, ostry podgląd zgodny z zapisem; z buildów A–S wymaga jednej reinstalacji |
 
 ---
 
