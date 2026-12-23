@@ -1,6 +1,9 @@
 package app.retrofilm.ui
 
+import app.retrofilm.pipeline.FracRect
+import app.retrofilm.pipeline.Tile
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ZoomMathTest {
@@ -64,12 +67,24 @@ class ZoomMathTest {
         assertEquals(875, full.right)
     }
 
-    @Test fun expandAddsHaloAndClamps() {
-        val r = PhotoRect(10, 10, 50, 50)
-        val e = ZoomMath.expand(r, 20, 100, 80)
-        assertEquals(0, e.left)
-        assertEquals(0, e.top)
-        assertEquals(70, e.right)
-        assertEquals(70, e.bottom)
+    @Test fun visiblePartIsRelativeToThePhotoInsideTheFrame() {
+        val vp = ZoomViewport(2f, 0f, 0f, 1000, 1000)
+        val whole = ZoomMath.visiblePart(Dim(1000, 1000), vp, FracRect.Full, margin = 0f)!!
+        assertEquals(0.25f, whole.left, 0.002f)
+        assertEquals(0.75f, whole.right, 0.002f)
+        // zdjęcie zajmuje środkowe 80% płótna: widać 0,25..0,75 płótna, czyli 0,1875..0,8125 zdjęcia
+        val framed = ZoomMath.visiblePart(Dim(1000, 1000), vp, FracRect(0.1f, 0.1f, 0.9f, 0.9f), margin = 0f)!!
+        assertEquals(0.1875f, framed.left, 0.002f)
+        assertEquals(0.8125f, framed.bottom, 0.002f)
+    }
+
+    @Test fun visiblePartIsNullWhenOnlyTheFrameIsVisible() {
+        val corner = ZoomViewport(5f, 2000f, 2000f, 1000, 1000) // lewy górny róg, 0..0,2 płótna
+        assertNull(ZoomMath.visiblePart(Dim(1000, 1000), corner, FracRect(0.3f, 0.3f, 0.7f, 0.7f), margin = 0f))
+    }
+
+    @Test fun pixelsRoundOutwardsAndStayInside() {
+        val t = ZoomMath.pixels(FracRect(0.101f, 0f, 0.501f, 1f), Dim(100, 50))
+        assertEquals(Tile(10, 0, 51, 50), t)
     }
 }

@@ -1,5 +1,8 @@
 package app.retrofilm.feature.settings
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -10,6 +13,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -19,6 +23,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import app.retrofilm.core.ui.RetroFilmTheme
+import app.retrofilm.core.ui.ThemeMode
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,21 +43,134 @@ private const val VERSION = "0.1.0"
 class SettingsScreenshotTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun settings(state: SettingsUiState, onToggle: (Boolean) -> Unit = {}) {
+    private fun settings(state: SettingsUiState, group: SettingsGroup? = null, onToggle: (Boolean) -> Unit = {}) {
         compose.setContent {
             RetroFilmTheme(dynamicColor = state.dynamicColor) {
-                SettingsScreen(state, {}, onToggle, {}, {})
+                SettingsScreen(state, {}, onToggle, {}, {}, group = group)
             }
         }
     }
 
+    private val full = SettingsUiState(
+        dynamicColorSupported = true,
+        themeMode = ThemeMode.Dark,
+        defaultHdrFromPhoto = false,
+        frameOutward = true,
+        tools = SettingsToolsState(),
+        versionName = VERSION
+    )
+
+    /** Lista główna: wszystkie grupy widoczne naraz, bez przewijania. */
     @Test fun ustawienia() {
-        var toggled: Boolean? = null
-        settings(SettingsUiState(versionName = VERSION)) { toggled = it }
-        compose.onNodeWithText("Dynamiczne kolory (Material You)").assertIsOff()
+        var opened: SettingsGroup? = null
+        var films = false
+        compose.setContent {
+            RetroFilmTheme(dynamicColor = false) {
+                SettingsScreen(full, {}, {}, { films = true }, {}, onOpenGroup = { opened = it })
+            }
+        }
         compose.onRoot().captureRoboImage("src/test/screenshots/ustawienia.png")
-        compose.onNodeWithText("Dynamiczne kolory (Material You)").performClick()
+        SettingsGroup.entries.forEach {
+            compose.onNodeWithTag(it.tag).assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+            assertEquals(it, opened)
+        }
+        compose.onNodeWithText("Filmy").performClick()
+        assertTrue(films)
+    }
+
+    /** Każda opcja sprzed podziału jest w swojej grupie. */
+    @Test fun zadnaOpcjaNieZniknela() {
+        var group by mutableStateOf(SettingsGroup.Appearance)
+        compose.setContent { RetroFilmTheme { SettingsScreen(full, {}, {}, {}, {}, group = group) } }
+        compose.onNodeWithText("Dynamiczne kolory (Material You)").assertExists()
+        val tags = mapOf(
+            SettingsGroup.Photos to listOf("settings-hdr-default", "frame-mode-outward", "frame-mode-original"),
+            SettingsGroup.Backup to listOf("backup-export"),
+            SettingsGroup.Updates to listOf("update-action", "update-auto", "update-testing"),
+            SettingsGroup.Diagnostics to
+                listOf("perf-log-switch", "perf-log-export", "perf-log-clear", "gpu-save-switch")
+        )
+        tags.forEach { (next, expected) ->
+            group = next
+            expected.forEach { scrollTo(it) }
+        }
+        group = SettingsGroup.About
+        compose.onNodeWithText("Internet służy tylko do pobierania filmów", substring = true).assertExists()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(ThirdPartyLicense.entries.last().author, true))
+    }
+
+    @Test fun wyglad() {
+        var toggled: Boolean? = null
+        settings(SettingsUiState(versionName = VERSION), SettingsGroup.Appearance) { toggled = it }
+        compose.onNodeWithText("Dynamiczne kolory (Material You)").assertIsOff().performClick()
         assertEquals(true, toggled)
+    }
+
+    private fun updates(status: UpdateStatus, dark: Boolean = true, actions: UpdateActions = UpdateActions()) {
+        compose.setContent {
+            RetroFilmTheme(dynamicColor = false, darkTheme = dark) {
+                SettingsScreen(
+                    full.copy(update = UpdateUiState(status)),
+                    {},
+                    {},
+                    {},
+                    {},
+                    group = SettingsGroup.Updates,
+                    updateActions = actions
+                )
+            }
+        }
+    }
+
+    @Test fun aktualizacjaDostepna() {
+        var installed = false
+        updates(
+            UpdateStatus.Available("1.2.0", 31, "Ustawienia w grupach i ostry podgląd.", reinstall = false),
+            actions = UpdateActions(onInstall = { installed = true })
+        )
+        compose.onRoot().captureRoboImage("src/test/screenshots/ustawienia-aktualizacja.png")
+        compose.onNodeWithTag("update-action").assertHeightIsAtLeast(48.dp).performClick()
+        assertTrue(installed)
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-notnight-xxhdpi")
+    fun aktualizacjaInnyPodpisJasny() {
+        var page = false
+        updates(
+            UpdateStatus.Available("1.2.0", 31, "", reinstall = true),
+            dark = false,
+            actions = UpdateActions(onOpenReleases = { page = true })
+        )
+        compose.onRoot().captureRoboImage("src/test/screenshots/ustawienia-aktualizacja-podpis.png")
+        compose.onNodeWithText("Otwórz stronę wydania").performClick()
+        assertTrue(page)
+    }
+
+    @Test fun aktualizacjaPobieranieIBlad() {
+        var status: UpdateStatus by mutableStateOf(UpdateStatus.Downloading("1.2.0", 40))
+        var cancelled = false
+        var retried = false
+        compose.setContent {
+            RetroFilmTheme {
+                SettingsScreen(
+                    full.copy(update = UpdateUiState(status)),
+                    {},
+                    {},
+                    {},
+                    {},
+                    group = SettingsGroup.Updates,
+                    updateActions = UpdateActions(onCancel = { cancelled = true }, onRetry = { retried = true })
+                )
+            }
+        }
+        compose.onNodeWithText("Pobieranie wersji 1.2.0: 40%").assertExists()
+        compose.onNodeWithTag("update-action").performClick()
+        assertTrue(cancelled)
+        status = UpdateStatus.Failed(UpdateFailure.Network)
+        compose.onNodeWithText("Nie udało się połączyć", substring = true).assertExists()
+        compose.onNodeWithTag("update-action").performClick()
+        assertTrue(retried)
     }
 
     @Test fun ustawieniaHdr() {
@@ -65,6 +183,7 @@ class SettingsScreenshotTest {
                     {},
                     {},
                     {},
+                    group = SettingsGroup.Photos,
                     onDefaultHdrChange = { hdr = it }
                 )
             }
@@ -76,7 +195,10 @@ class SettingsScreenshotTest {
     }
 
     @Test fun ustawienia_dynamic() {
-        settings(SettingsUiState(dynamicColor = true, dynamicColorSupported = true, versionName = VERSION))
+        settings(
+            SettingsUiState(dynamicColor = true, dynamicColorSupported = true, versionName = VERSION),
+            SettingsGroup.Appearance
+        )
         compose.onRoot().captureRoboImage("src/test/screenshots/ustawienia-dynamic.png")
     }
 
@@ -89,7 +211,7 @@ class SettingsScreenshotTest {
     }
 
     @Test fun dynamicToggleHiddenBelowApi31() {
-        settings(SettingsUiState(dynamicColorSupported = false, versionName = VERSION))
+        settings(SettingsUiState(dynamicColorSupported = false, versionName = VERSION), SettingsGroup.Appearance)
         compose.onNodeWithText("Dynamiczne kolory (Material You)").assertDoesNotExist()
     }
 
@@ -105,7 +227,7 @@ class SettingsScreenshotTest {
 
     @Test fun noExifParametersInUi() {
         // Jedyna wzmianka o EXIF to nota prywatności; żadnych parametrów (ISO, przysłona, czas...).
-        settings(SettingsUiState(versionName = VERSION))
+        settings(SettingsUiState(versionName = VERSION), SettingsGroup.About)
         listOf("ISO", "Przysłona", "Ogniskowa", "Czas naświetlania").forEach {
             compose.onNodeWithText(it, substring = true).assertDoesNotExist()
         }
@@ -114,7 +236,8 @@ class SettingsScreenshotTest {
     private fun tools(
         dark: Boolean,
         tools: SettingsToolsState,
-        actions: SettingsToolsActions = SettingsToolsActions()
+        actions: SettingsToolsActions = SettingsToolsActions(),
+        group: SettingsGroup = SettingsGroup.Diagnostics
     ) {
         compose.setContent {
             RetroFilmTheme(dynamicColor = false, darkTheme = dark) {
@@ -124,11 +247,11 @@ class SettingsScreenshotTest {
                     {},
                     {},
                     {},
+                    group = group,
                     toolsActions = actions
                 )
             }
         }
-        scrollTo("settings-hdr-default")
     }
 
     private fun scrollTo(tag: String) {
@@ -137,14 +260,10 @@ class SettingsScreenshotTest {
 
     @Test fun ustawieniaNarzedziaCiemne() {
         var perf: Boolean? = null
-        var exported = false
         tools(
             dark = true,
             SettingsToolsState(perfLogEnabled = false, perfLogCount = 0),
-            SettingsToolsActions(
-                onPerfLogChange = { perf = it },
-                onExportBackup = { exported = true }
-            )
+            SettingsToolsActions(onPerfLogChange = { perf = it })
         )
         compose.onRoot().captureRoboImage("src/test/screenshots/ustawienia-narzedzia.png")
         scrollTo("perf-log-export")
@@ -154,9 +273,18 @@ class SettingsScreenshotTest {
         compose.onNodeWithTag("perf-log-switch").performSemanticsAction(SemanticsActions.OnClick)
         compose.waitForIdle()
         assertEquals(true, perf)
-        scrollTo("backup-export")
+    }
+
+    @Test fun eksportKopii() {
+        var exported = false
+        tools(
+            dark = true,
+            SettingsToolsState(),
+            SettingsToolsActions(onExportBackup = { exported = true }),
+            SettingsGroup.Backup
+        )
+        compose.onRoot().captureRoboImage("src/test/screenshots/ustawienia-kopia.png")
         compose.onNodeWithTag("backup-export").performSemanticsAction(SemanticsActions.OnClick)
-        assertEquals(true, perf)
         assertTrue(exported)
     }
 
@@ -207,7 +335,13 @@ class SettingsScreenshotTest {
         compose.onNodeWithText("Kopia pochodzi z nowszej wersji", substring = true).assertIsDisplayed()
     }
 
-    private fun frameAndGpu(dark: Boolean, outward: Boolean, gpu: Boolean, onFrame: (Boolean) -> Unit = {}) {
+    private fun frameAndGpu(
+        dark: Boolean,
+        outward: Boolean,
+        gpu: Boolean,
+        group: SettingsGroup = SettingsGroup.Photos,
+        onFrame: (Boolean) -> Unit = {}
+    ) {
         compose.setContent {
             RetroFilmTheme(dynamicColor = false, darkTheme = dark) {
                 SettingsScreen(
@@ -221,6 +355,7 @@ class SettingsScreenshotTest {
                     {},
                     {},
                     {},
+                    group = group,
                     onFrameOutwardChange = onFrame
                 )
             }
@@ -247,7 +382,7 @@ class SettingsScreenshotTest {
     }
 
     @Test fun zapisGpuCiemny() {
-        frameAndGpu(dark = true, outward = true, gpu = true)
+        frameAndGpu(dark = true, outward = true, gpu = true, SettingsGroup.Diagnostics)
         scrollTo("gpu-save-switch")
         compose.onNodeWithTag("gpu-save-switch").assertIsOn()
         compose.onRoot().captureRoboImage("src/test/screenshots/ustawienia-zapis-gpu.png")
@@ -256,7 +391,7 @@ class SettingsScreenshotTest {
     @Test
     @Config(qualifiers = "w390dp-h844dp-notnight-xxhdpi")
     fun zapisGpuJasny() {
-        frameAndGpu(dark = false, outward = true, gpu = false)
+        frameAndGpu(dark = false, outward = true, gpu = false, SettingsGroup.Diagnostics)
         scrollTo("gpu-save-switch")
         compose.onNodeWithTag("gpu-save-switch").assertIsOff()
         compose.onRoot().captureRoboImage("src/test/screenshots/ustawienia-zapis-gpu-jasne.png")

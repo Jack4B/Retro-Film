@@ -34,7 +34,12 @@ private const val PREVIEW_CONFLATE_MS = 16L
  */
 @Suppress("LongMethod") // tylko okablowanie stanu i launcher-ów, bez logiki
 @Composable
-fun MainScreen(state: MainState, onSettings: () -> Unit, onDownloadFilms: () -> Unit) {
+fun MainScreen(
+    state: MainState,
+    onSettings: () -> Unit,
+    onDownloadFilms: () -> Unit,
+    update: UpdateHint = UpdateHint()
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -65,7 +70,7 @@ fun MainScreen(state: MainState, onSettings: () -> Unit, onDownloadFilms: () -> 
         state.intensity,
         state.adjustments,
         state.previewDetail,
-        state.roiEpoch,
+        state.detailEpoch,
         state.geometry
     ) {
         // latest-wins: kolejne zmiany (suwak) w oknie klatki anulują wcześniejszy render jeszcze przed startem
@@ -99,6 +104,7 @@ fun MainScreen(state: MainState, onSettings: () -> Unit, onDownloadFilms: () -> 
             onPickFiles = onPickFiles,
             onSettings = onSettings,
             onDownloadFilms = onDownloadFilms,
+            update = update,
             snackbar = { SnackbarHost(snackbar) }
         )
     }

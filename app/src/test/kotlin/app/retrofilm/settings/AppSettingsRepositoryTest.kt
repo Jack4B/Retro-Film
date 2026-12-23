@@ -125,4 +125,16 @@ class AppSettingsRepositoryTest {
         assertTrue(withRepo { it.gpuSave.first() })
         assertEquals(true, withRepo { it.snapshot() }["gpu_save"])
     }
+
+    @Test
+    fun updateCheckRunsOnceADayAndOnlyWhenTurnedOn() {
+        val now = 1_800_000_000_000L
+        val hour = 3_600_000L
+        assertFalse("domyślnie wyłączone", withRepo { it.takeUpdateCheck(now) })
+        withRepo { it.setUpdateAuto(true) }
+        assertTrue(withRepo { it.takeUpdateCheck(now) })
+        assertFalse("tego samego dnia już nie", withRepo { it.takeUpdateCheck(now + hour) })
+        assertTrue(withRepo { it.takeUpdateCheck(now + 25 * hour) })
+        assertTrue("cofnięty zegar nie blokuje na zawsze", withRepo { it.takeUpdateCheck(now) })
+    }
 }

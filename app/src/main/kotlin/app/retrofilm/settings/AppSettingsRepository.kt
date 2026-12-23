@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -80,6 +81,33 @@ class AppSettingsRepository(private val store: DataStore<Preferences>) {
 
     suspend fun setGpuSkipAgsl(on: Boolean) {
         store.edit { it[GPU_SKIP_AGSL] = on }
+    }
+
+    /** „Sprawdzaj automatycznie”: raz dziennie przy starcie; domyślnie wył. (sieć tylko na życzenie, D8). */
+    val updateAuto: Flow<Boolean> = store.data.map { it[UPDATE_AUTO] ?: false }
+
+    suspend fun setUpdateAuto(on: Boolean) {
+        store.edit { it[UPDATE_AUTO] = on }
+    }
+
+    /** „Wersje testowe”; `null` = bez wyboru (tak jak zainstalowana wersja). */
+    val updateTesting: Flow<Boolean?> = store.data.map { it[UPDATE_TESTING] }
+
+    suspend fun setUpdateTesting(on: Boolean) {
+        store.edit { it[UPDATE_TESTING] = on }
+    }
+
+    /**
+     * Czy pora na automatyczne sprawdzenie ([now] w ms): włączone i minęła doba od poprzedniego. Od razu zapisuje
+     * [now], więc nieudana próba też czeka do jutra.
+     */
+    suspend fun takeUpdateCheck(now: Long): Boolean {
+        var due = false
+        store.edit { p ->
+            due = p[UPDATE_AUTO] == true && now - (p[UPDATE_LAST] ?: 0L) !in 0 until DAY_MS
+            if (due) p[UPDATE_LAST] = now
+        }
+        return due
     }
 
     /** Wszystkie znane ustawienia (do kopii zapasowej): nazwa klucza → wartość. */
@@ -182,6 +210,13 @@ class AppSettingsRepository(private val store: DataStore<Preferences>) {
         internal val GPU_SAVE = booleanPreferencesKey("gpu_save")
         internal val GPU_SKIP_AGSL = booleanPreferencesKey("gpu_skip_agsl")
 
+        internal val UPDATE_AUTO = booleanPreferencesKey("update_auto")
+        internal val UPDATE_TESTING = booleanPreferencesKey("update_testing")
+
+        /** Czas ostatniego sprawdzenia: dotyczy tego telefonu, więc nie wchodzi do kopii zapasowej. */
+        internal val UPDATE_LAST = longPreferencesKey("update_last_check")
+        private const val DAY_MS = 24 * 60 * 60 * 1000L
+
         private val KNOWN: Map<Preferences.Key<*>, KClass<*>> = mapOf(
             DYNAMIC_COLOR to Boolean::class,
             THEME_MODE to String::class,
@@ -190,6 +225,8 @@ class AppSettingsRepository(private val store: DataStore<Preferences>) {
             FRAME_OUTWARD to Boolean::class,
             GPU_SAVE to Boolean::class,
             GPU_SKIP_AGSL to Boolean::class,
+            UPDATE_AUTO to Boolean::class,
+            UPDATE_TESTING to Boolean::class,
             DEF_HDR to Boolean::class,
             DEF_QUALITY to Int::class,
             DEF_MAX_SIDE to Int::class,

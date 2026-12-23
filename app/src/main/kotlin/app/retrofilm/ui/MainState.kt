@@ -27,10 +27,12 @@ import app.retrofilm.pipeline.AutoEnhance
 import app.retrofilm.pipeline.AutoResult
 import app.retrofilm.pipeline.AutoScene
 import app.retrofilm.pipeline.ColorPolicy
+import app.retrofilm.pipeline.DetailRenderer
 import app.retrofilm.pipeline.ExportPipeline
 import app.retrofilm.pipeline.FaceBox
 import app.retrofilm.pipeline.FileType
 import app.retrofilm.pipeline.FilmCalibration
+import app.retrofilm.pipeline.FracRect
 import app.retrofilm.pipeline.FrameOptions
 import app.retrofilm.pipeline.FrameRenderer
 import app.retrofilm.pipeline.Geometry
@@ -41,7 +43,6 @@ import app.retrofilm.pipeline.LocalMask
 import app.retrofilm.pipeline.OutputSpace
 import app.retrofilm.pipeline.PhoneCurve
 import app.retrofilm.pipeline.PhotoLoader
-import app.retrofilm.pipeline.PixelRect
 import app.retrofilm.pipeline.RawLoader
 import app.retrofilm.pipeline.Resampler
 import app.retrofilm.pipeline.SaveProgress
@@ -57,6 +58,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Film do wyboru; [id] = [IDENTITY_ID] to wbudowany LUT tożsamościowy. [category] = pierwszy człon id. */
@@ -77,9 +81,6 @@ sealed interface UiMessage {
 }
 
 const val IDENTITY_ID = "identity"
-
-/** Widok pinch-zoom przekazywany z EditorScreen do podglądu ROI (O). */
-data class ZoomViewport(val scale: Float, val offsetX: Float, val offsetY: Float, val viewW: Int, val viewH: Int)
 
 /** Stan ścieżki testowej: zdjęcie → film → ramka/podpis → eksport. */
 @Suppress("TooManyFunctions", "LargeClass") // stan jednej ścieżki: wczytanie, podgląd, zapis pojedynczy i seria
@@ -111,7 +112,22 @@ class MainState(
     var rendering by mutableStateOf(false)
         private set
     private val stages = PreviewStages()
-    private var previewCache: Triple<Bitmap, Int, Bitmap>? = null
+    private var previewCache: Pair<Bitmap, Bitmap>? = null
+
+    /** Od czego zależy podgląd całości; taki sam klucz = nic do liczenia (np. samo przesunięcie powiększenia). */
+    private data class BaseKey(
+        val photo: Bitmap,
+        val geometry: Geometry,
+        val adjustments: Adjustments,
+        val film: String,
+        val intensity: Float,
+        val frame: FrameOptions
+    )
+
+    private var baseKey: BaseKey? = null
+
+    /** Jeden render naraz: nowszy czeka, aż anulowany odda bufory, więc szczyty pamięci się nie sumują. */
+    private val renderLock = Mutex()
     private var faceCache: Triple<Bitmap, Geometry, List<FaceBox>>? = null
 
     /**
@@ -136,31 +152,11 @@ class MainState(
         pristine = effectiveEdits() to appLevel()
     }
 
-    /**
-     * Twarze do wyostrzania świadomego treści: wykrywane raz na pełnym kadrze (nie na ROI),
-     * R: przy ROI mapowane do współrzędnych wycinka.
-     */
-    private fun facesFor(photo: Bitmap, detectSrc: Bitmap): List<FaceBox> {
+    /** Twarze do wyostrzania świadomego treści: wykrywane raz na pełnym kadrze [framed] (ułamki kadru). */
+    private fun facesFor(photo: Bitmap, framed: Bitmap): List<FaceBox> {
         if (!adjustments.usesSmartSharpen) return emptyList()
-        val full = faceCache?.takeIf { it.first === photo && it.second == geometry }?.third
-            ?: FaceFinder.find(detectSrc).also { faceCache = Triple(photo, geometry, it) }
-        val roi = previewRoiRect
-        val fw = previewRoiFramedW
-        val fh = previewRoiFramedH
-        return if (roi != null && fw > 0 && fh > 0) {
-            full.map { it.mapIntoRoi(PixelRect(roi.left, roi.top, roi.right, roi.bottom), fw, fh) }
-        } else {
-            full
-        }
-    }
-
-    private fun clearRoiMeta() {
-        previewRoiRect = null
-        previewRoiFramedW = 0
-        previewRoiFramedH = 0
-        previewRoiBaseScale = 1f
-        previewRoiBaseOffsetX = 0f
-        previewRoiBaseOffsetY = 0f
+        return faceCache?.takeIf { it.first === photo && it.second == geometry }?.third
+            ?: FaceFinder.find(framed).also { faceCache = Triple(photo, geometry, it) }
     }
 
     /**
@@ -398,55 +394,26 @@ class MainState(
     /** Ramka w serii: osobna dla każdego zdjęcia albo jeden wygląd dla wszystkich (z osobnym podpisem). */
     val seriesFrame = SeriesFrame()
 
-    /** Podgląd w wyższej rozdzielczości, gdy zdjęcie jest przybliżone (zmiana odświeża podgląd i oryginał). */
+    /** Zdjęcie jest przybliżone: na podgląd nakładany jest ostry wycinek ([detail]). */
     var previewDetail by mutableStateOf(false)
         private set
 
-    /** O/P: wycinek ROI bez ramki; z ramką zawsze false – zoom Compose na zdjęciu+ramce. */
-    var previewRoiActive by mutableStateOf(false)
-        private set
+    /** Ostry wycinek widocznej części przybliżonego zdjęcia. */
+    internal val detail = PreviewDetail()
 
-    /** R: baza gestów Compose na bieżącym wycinku (scale/offset przy budowie ROI). */
-    var previewRoiBaseScale by mutableFloatStateOf(1f)
-        private set
-    var previewRoiBaseOffsetX by mutableFloatStateOf(0f)
-        private set
-    var previewRoiBaseOffsetY by mutableFloatStateOf(0f)
-        private set
-
-    /** R: prostokąt ROI w pikselach kadru (do mapowania twarzy); null poza ROI. */
-    private var previewRoiRect: PhotoRect? = null
-    private var previewRoiFramedW: Int = 0
-    private var previewRoiFramedH: Int = 0
-
-    private var zoomViewport: ZoomViewport? = null
-
-    /** Zmiana widocznego ROI – MainScreen odświeża podgląd. */
-    var roiEpoch by mutableIntStateOf(0)
-        private set
+    /** Zmiana oznacza potrzebę odświeżenia podglądu bez zmiany ustawień (przesunięcie poza wycinek). */
+    val detailEpoch: Int get() = detail.epoch
 
     fun updateDetail(detailed: Boolean) {
         if (detailed == previewDetail) return
         previewDetail = detailed
-        if (!detailed) {
-            previewRoiActive = false
-            clearRoiMeta()
-            zoomViewport = null
-        }
-        // N/O: zwolnij etapy i bazę poprzedniej rozdzielczości
-        previewCache = null
-        stages.clear()
-        before = null
+        if (!detailed) detail.clear()
     }
 
     /** Widoczny fragment przy pinch-zoom (scale/offset z ZoomState + rozmiar pola). */
     fun updateZoomViewport(scale: Float, offsetX: Float, offsetY: Float, viewW: Int, viewH: Int) {
         if (viewW <= 0 || viewH <= 0) return
-        val next = ZoomViewport(scale, offsetX, offsetY, viewW, viewH)
-        if (next != zoomViewport) {
-            zoomViewport = next
-            roiEpoch++
-        }
+        detail.view(ZoomViewport(scale, offsetX, offsetY, viewW, viewH))
     }
 
     /**
@@ -537,7 +504,8 @@ class MainState(
         before = null
         resetAuto()
         pristine = null
-        previewCache = null
+        faceCache = null
+        releasePreview()
         thumbnails.reset()
     }
 
@@ -566,6 +534,16 @@ class MainState(
         val start = PerfLog.now()
         openStart = start
         updatePerfContext()
+        val previousHdr = photoHasGainMap to hdrInfo
+        val failed = {
+            // bieżące zdjęcie zostaje: cofnij to, co zdążyło się zmienić (miniatura, dane HDR), i odśwież podgląd
+            photoHasGainMap = previousHdr.first
+            hdrInfo = previousHdr.second
+            openStart = 0L
+            baseKey = null
+            detail.requestRefresh()
+            UiMessage.LoadFailed
+        }
         try {
             // Jeden odczyt pliku zamiast 4 (EXIF, miniatura, wymiary, dekodowanie przez ContentResolver); zdjęcia
             // „ruchome” (Motion/Live Photo) mają za JPEG-iem ~10 MB wideo i gain mapę, więc każdy odczyt był drogi.
@@ -585,7 +563,7 @@ class MainState(
             val open = { java.io.ByteArrayInputStream(decodeBytes) }
             // Najpierw osadzona miniatura (ms), potem dekodowanie pomniejszone do rozmiaru podglądu (nie pełne MP).
             withContext(Dispatchers.IO) { PhotoLoader.thumbnail(open) }?.let {
-                preview = it
+                publish(it)
                 PerfLog.since("open_first_preview", start)
             }
             loadingRaw = preview == null && PhotoLoader.isTiffRaw(open)
@@ -604,7 +582,12 @@ class MainState(
             thumbnails.switchTo(uri)
             null
         } catch (_: IOException) {
-            UiMessage.LoadFailed
+            failed()
+        } catch (_: SecurityException) {
+            failed() // zdjęcie usunięte albo wygasło uprawnienie do odczytu
+        } catch (e: OutOfMemoryError) {
+            CrashLog.record("load", e)
+            failed()
         }
     }
 
@@ -628,11 +611,17 @@ class MainState(
     suspend fun select(context: Context, i: Int): UiMessage? {
         if (i == index || i !in uris.indices) return null
         commitCurrent()
+        val previous = index
+        switchTo(i)
+        // nieudane wczytanie wraca do poprzedniego zdjęcia, żeby edycje nie trafiły do innego niż widać
+        return load(context, uris[i])?.also { switchTo(previous) }
+    }
+
+    private fun switchTo(i: Int) {
         index = i
         hdrFromPhoto = hdrFor(i)
         restore(edits.editFor(i))
         history.reset(snapshot())
-        return load(context, uris[i])
     }
 
     /** Zapisuje wszystkie zdjęcia z serii z bieżącymi ustawieniami; nigdy nie rzuca. */
@@ -677,7 +666,8 @@ class MainState(
         }
         exportProgress = 0
         failedIndices = result.failedIndices.map { only[it] }
-        markSaved()
+        // część serii bez zapisu = nadal są niezapisane zmiany (wyjście zapyta)
+        if (failedIndices.isEmpty()) markSaved()
         PerfLog.since("save_batch_total", start)
         UiMessage.SavedMany(result.saved, result.failed, reducedCount)
     }
@@ -734,18 +724,11 @@ class MainState(
         rendering = true
         try {
             try {
-                withContext(Dispatchers.Default) { renderPreview(p) }
+                withContext(Dispatchers.Default) { renderLock.withLock { renderPreview(p) } }
             } catch (e: OutOfMemoryError) {
-                // N: zoom+wyostrzanie przy 2560 potrafi zabić proces na realme; eksport już łapał OOM, podgląd nie.
+                // N: brak pamięci nie zamyka aplikacji; przy powiększeniu druga próba bez ostrego wycinka
                 CrashLog.record("preview", e)
-                if (!previewDetail) throw e
-                recoverFromDetailOom()
-                try {
-                    withContext(Dispatchers.Default) { renderPreview(p) }
-                } catch (e2: OutOfMemoryError) {
-                    // 1280 też nie wszedł – zostaw ostatni udany podgląd, nie zabijaj procesu
-                    CrashLog.record("preview_fallback", e2)
-                }
+                if (previewDetail) retryWithoutDetail(p)
             }
             reportFallback()
             if (openStart != 0L) {
@@ -757,36 +740,36 @@ class MainState(
         }
     }
 
-    /** Wyłącza tryb szczegółowy i czyści pamięć etapów, żeby następny render został na 1280. */
-    private fun recoverFromDetailOom() {
+    private suspend fun retryWithoutDetail(p: Bitmap) {
         previewDetail = false
-        previewRoiActive = false
-        clearRoiMeta()
-        zoomViewport = null
-        previewCache = null
-        stages.clear()
-        before = null
+        releasePreview()
+        try {
+            withContext(Dispatchers.Default) { renderLock.withLock { renderPreview(p) } }
+        } catch (e: OutOfMemoryError) {
+            // zostaje ostatni udany podgląd
+            CrashLog.record("preview_fallback", e)
+        }
     }
 
-    /**
-     * Podgląd etapami z pamięcią każdego etapu ([PreviewStages]): kadr, korekty i wynik bez ramki są liczone tylko,
-     * gdy zmieniło się to, od czego zależą. Zmiana filmu = sam LUT na gotowych korektach (bez odszumiania, analizy
-     * i twarzy), zmiana ramki = samo złożenie ramki. Przy nowym filmie najpierw idzie szybki podgląd w małej
-     * rozdzielczości, potem pełny (progresywnie).
-     */
+    /** Zwalnia bitmapy i analizy podglądu (zamknięcie zdjęcia, brak pamięci). */
+    private fun releasePreview() {
+        detail.clear()
+        previewCache = null
+        baseKey = null
+        stages.clear()
+    }
+
+    /** Podmienia podgląd całości; ostry wycinek należy do poprzedniego ([DetailPatch.base]), więc znika. */
+    private fun publish(bitmap: Bitmap) {
+        preview = bitmap
+        detail.drop()
+    }
+
     private suspend fun CoroutineScope.renderPreview(p: Bitmap) {
         previewBomb?.invoke()
-        val vp = zoomViewport
-        // P: z ramką ROI wycina zdjęcie przed FrameRenderer – zoom w oknie ramki.
-        // ROI tylko bez ramki; z ramką Compose skaluje całą kompozycję.
-        if (shouldRenderRoi(vp)) {
-            renderRoiPreview(p, checkNotNull(vp))
-            return
-        }
-        previewRoiActive = false
-        clearRoiMeta()
-        val base = previewBase(p)
-        renderFullPreview(p, base, applyGeometry = true)
+        renderBase(p)
+        ensureActive()
+        if (previewDetail) renderDetail(p)
     }
 
     /** Ładuje w tle LUT-y sąsiednich filmów karuzeli, żeby kolejne dotknięcie nie czekało na dekodowanie. */
@@ -897,72 +880,48 @@ class MainState(
 
     private enum class AutoKind { Auto, Prep }
 
-    /** P: ROI tylko przy zoomie szczegółowym bez ramki (ramka = zoom Compose na kompozycji). */
-    private fun shouldRenderRoi(vp: ZoomViewport?): Boolean =
-        previewDetail && !frame.enabled && vp != null && vp.scale >= ZoomState.DETAIL_SCALE
-
-    /**
-     * O: podgląd szczegółowy = tylko widoczny wycinek (+halo), max [ROI_MAX_SIDE] px.
-     * Unika pełnego 2560 + SemanticSharpen/Lowres.Accumulator (~75 MB). P: nie wywoływane przy ramce.
-     */
-    private suspend fun CoroutineScope.renderRoiPreview(p: Bitmap, vp: ZoomViewport) {
-        // R: źródło cropu lokalnie do DETAIL – bez wpisywania 2560 do previewCache (okno przed ROI).
-        val src = if (maxOf(p.width, p.height) <= PREVIEW_SIDE_DETAIL) p else scaleDown(p, PREVIEW_SIDE_DETAIL)
-        val framed = GeometryApplier.apply(src, geometry)
-        ensureActive()
-        val rect = ZoomMath.visiblePhotoRect(
-            framed.width,
-            framed.height,
-            vp.viewW,
-            vp.viewH,
-            vp.scale,
-            vp.offsetX,
-            vp.offsetY
-        )
-        val expanded = ZoomMath.expand(rect, ROI_HALO, framed.width, framed.height)
-        if (expanded.width < 2 || expanded.height < 2) {
-            previewRoiActive = false
-            clearRoiMeta()
-            renderFullPreview(p, previewBase(p), applyGeometry = true)
-            return
-        }
-        val crop = Bitmap.createBitmap(framed, expanded.left, expanded.top, expanded.width, expanded.height)
-        val region = if (maxOf(crop.width, crop.height) > ROI_MAX_SIDE) scaleDown(crop, ROI_MAX_SIDE) else crop
-        previewRoiRect = expanded
-        previewRoiFramedW = framed.width
-        previewRoiFramedH = framed.height
-        previewRoiBaseScale = vp.scale
-        previewRoiBaseOffsetX = vp.offsetX
-        previewRoiBaseOffsetY = vp.offsetY
-        // region jest już po geometry – nie kadrować drugi raz
-        // detectSrc = pełny kadr 1280 (cache twarzy), nie ROI
-        renderFullPreview(
-            p,
-            region,
-            applyGeometry = false,
-            faceDetectSrc = previewBase(p).let {
-                GeometryApplier.apply(it, geometry)
-            }
-        )
-        previewRoiActive = true
+    /** Pomniejszone zdjęcie po kadrowaniu (z pamięci etapów). */
+    private fun framed(p: Bitmap): Bitmap {
+        val base = previewBase(p)
+        return stages.cropped(base, geometry) { GeometryApplier.apply(base, geometry) }
     }
 
-    private suspend fun CoroutineScope.renderFullPreview(
-        p: Bitmap,
-        base: Bitmap,
-        applyGeometry: Boolean = true,
-        faceDetectSrc: Bitmap? = null
-    ) {
-        val small = if (applyGeometry) {
-            stages.cropped(base, geometry) { GeometryApplier.apply(base, geometry) }
-        } else {
-            base
-        }
+    /**
+     * Ostry wycinek widocznej części: ta sama ścieżka co zapis, na zdjęciu w rozdzielczości wczytania, z analizą całego
+     * kadru ([DetailRenderer]). Nakładany na podgląd całości dokładnie w swoim miejscu, także w ramce.
+     */
+    @Suppress("ReturnCount") // kolejne powody, by nie liczyć wycinka
+    private suspend fun CoroutineScope.renderDetail(p: Bitmap) {
+        val base = preview ?: return
+        if (adjustments.sharpMaskPreview || maxOf(p.width, p.height) <= PREVIEW_SIDE) return
+        val small = framed(p)
+        val window = FrameRenderer.photoWindow(small.width, small.height, frame, signatureTypeface())
+        val work = detail.source(p, geometry) { ColorPolicy.toSrgb(GeometryApplier.apply(p, geometry)) }
+        val area = detail.wanted(base, window, Dim(work.width, work.height)) ?: return
+        val look = DetailRenderer.Look(film, intensity, adjustments.withGrainStock(film), facesFor(p, small))
+        val after = detail.renderer.render(work, lut(), look, area) { isActive } ?: return
+        val shown = if (frame.watermark) FrameRenderer.watermarked(after, area, work.width, work.height) else after
+        val original = Bitmap.createBitmap(work, area.x0, area.y0, area.x1 - area.x0, area.y1 - area.y0)
+        val w = work.width.toFloat()
+        val h = work.height.toFloat()
+        val part = FracRect(area.x0 / w, area.y0 / h, area.x1 / w, area.y1 / h)
+        ensureActive()
+        detail.show(DetailPatch(base, shown, original, part, window))
+    }
+
+    /**
+     * Podgląd całości etapami z pamięcią każdego etapu ([PreviewStages]): kadr, korekty i wynik bez ramki są liczone
+     * tylko, gdy zmieniło się to, od czego zależą. Zmiana filmu = sam LUT na gotowych korektach (bez odszumiania,
+     * analizy i twarzy), zmiana ramki = samo złożenie ramki. Przy nowym filmie najpierw idzie szybki podgląd w małej
+     * rozdzielczości, potem pełny (progresywnie).
+     */
+    private suspend fun CoroutineScope.renderBase(p: Bitmap) {
+        val wanted = BaseKey(p, geometry, adjustments, film, intensity, frame)
+        if (wanted == baseKey && before != null) return
+        val small = framed(p)
         ensureActive()
         val srgb = stages.srgb(small) { ColorPolicy.toSrgb(small) }
-        if (!previewRoiActive) {
-            before = before ?: FrameRenderer.render(srgb, FrameOptions(), typeface, colorSpaceSource = srgb)
-        }
+        before = before ?: FrameRenderer.render(srgb, FrameOptions(), typeface, colorSpaceSource = srgb)
         val lut = lut()
         val corrected = stages.corrected(srgb, adjustments, lut != null) {
             ExportPipeline.correct(srgb, adjustments, lut != null)
@@ -970,7 +929,7 @@ class MainState(
         ensureActive()
         val key = PreviewStages.LookKey(film, intensity, adjustments.finishing())
         val engine = graph.filmEngine.renderer
-        if (!stages.hasLook(corrected, key) && lut != null && !previewRoiActive) {
+        if (!stages.hasLook(corrected, key) && lut != null) {
             val quick = ExportPipeline.look(
                 scaleDown(corrected, PREVIEW_SIDE_QUICK),
                 lut,
@@ -979,9 +938,8 @@ class MainState(
                 adjustments.withGrainStock(film)
             )
             ensureActive()
-            preview = FrameRenderer.render(quick, frame, signatureTypeface(), colorSpaceSource = srgb)
+            publish(FrameRenderer.render(quick, frame, signatureTypeface(), colorSpaceSource = srgb))
         }
-        val detect = faceDetectSrc ?: small
         val looked = stages.look(corrected, key) {
             ExportPipeline.look(
                 corrected,
@@ -989,22 +947,18 @@ class MainState(
                 engine,
                 intensity,
                 adjustments.withGrainStock(film),
-                facesFor(p, detect)
+                facesFor(p, small)
             )
         }
         ensureActive()
-        preview = FrameRenderer.render(looked, frame, signatureTypeface(), colorSpaceSource = srgb)
-        if (!previewRoiActive) prefetchNeighbours()
+        publish(FrameRenderer.render(looked, frame, signatureTypeface(), colorSpaceSource = srgb))
+        baseKey = wanted
+        prefetchNeighbours()
     }
 
-    /** Zmniejszona kopia zdjęcia do podglądu (filtr Lanczosa jest drogi, więc liczona raz na zdjęcie i rozmiar). */
-    private fun previewBase(p: Bitmap): Bitmap {
-        // R: zawsze 1280 w cache – detail bez ramki idzie ROI z lokalnego źródła DETAIL (bez okna 2560).
-        val side = PREVIEW_SIDE
-        val cached = previewCache
-        if (cached != null && cached.first === p && cached.second == side) return cached.third
-        return scaleDown(p, side).also { previewCache = Triple(p, side, it) }
-    }
+    /** Zmniejszona kopia zdjęcia do podglądu (filtr Lanczosa jest drogi, więc liczona raz na zdjęcie). */
+    private fun previewBase(p: Bitmap): Bitmap = previewCache?.takeIf { it.first === p }?.second
+        ?: scaleDown(p, PREVIEW_SIDE).also { previewCache = p to it }
 
     /** Eksport; nigdy nie rzuca – błędy wracają jako [UiMessage]. */
     suspend fun export(context: Context? = null, save: suspend (ByteArray) -> Unit): UiMessage = withBusy {
@@ -1071,11 +1025,6 @@ class MainState(
     companion object {
         const val PREVIEW_SIDE = 1280
         const val PREVIEW_SIDE_QUICK = 512
-        const val PREVIEW_SIDE_DETAIL = 2560
-
-        /** O: dłuższy bok wycinka ROI; wystarczy do inspekcji detalu bez 75 MB akumulatora. */
-        const val ROI_MAX_SIDE = 1280
-        const val ROI_HALO = 48
 
         fun scaleDown(src: Bitmap, maxSide: Int): Bitmap {
             val long = maxOf(src.width, src.height)

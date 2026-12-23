@@ -51,13 +51,11 @@ class ZoomStateTest {
         assertFalse(z.isDetailed)
     }
 
-    @Test fun settleForRoiBaseKeepsDetailedFlag() {
+    @Test fun pinchingBackLeavesDetailMode() {
         val z = zoomState()
-        z.toggle(Offset(300f, 300f))
-        z.settleForRoiBase()
-        assertEquals(1f, z.scale, 0f)
+        z.transform(Offset(500f, 400f), Offset.Zero, 3f)
         assertTrue(z.isDetailed)
-        z.toggle(Offset(300f, 300f))
+        z.transform(Offset(500f, 400f), Offset.Zero, 0.4f)
         assertFalse(z.isDetailed)
     }
 }

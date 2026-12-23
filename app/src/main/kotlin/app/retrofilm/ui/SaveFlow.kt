@@ -103,7 +103,7 @@ private fun share(context: Context, uris: List<Uri>) {
         Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris.first())
     } else {
         Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-    }.setType(ExportPipeline.MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }.setType("image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     val chooser = Intent.createChooser(send, context.getString(R.string.save_sheet_share_chooser))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     context.startActivity(chooser)

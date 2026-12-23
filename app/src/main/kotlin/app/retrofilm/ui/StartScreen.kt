@@ -38,6 +38,9 @@ private val CtaHeight = 56.dp
 private val ScreenPad = 24.dp
 private val BlockGap = 16.dp
 
+/** Znaleziona nowsza wersja aplikacji ([version]; `null` = nic do pokazania) i przejście do aktualizacji. */
+class UpdateHint(val version: String? = null, val onOpen: () -> Unit = {})
+
 /** Start: obietnica i dwa wejścia: galeria (Photo Picker, otwiera się sama) oraz pliki z dowolnego folderu. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Suppress("LongParameterList") // zdarzenia ekranu przekazywane jawnie
@@ -48,6 +51,7 @@ fun StartScreen(
     onPickFiles: () -> Unit,
     onSettings: () -> Unit,
     onDownloadFilms: () -> Unit,
+    update: UpdateHint = UpdateHint(),
     snackbar: @Composable () -> Unit
 ) {
     val packs by state.library.packs.collectAsState()
@@ -93,6 +97,7 @@ fun StartScreen(
                     modifier = Modifier.fillMaxWidth().height(CtaHeight)
                 ) { Text(stringResource(R.string.start_download_films)) }
             }
+            UpdateButton(update)
             Text(
                 stringResource(R.string.start_multi_hint),
                 style = MaterialTheme.typography.bodyMedium,
@@ -102,5 +107,13 @@ fun StartScreen(
                 CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
             }
         }
+    }
+}
+
+@Composable
+private fun UpdateButton(update: UpdateHint) {
+    val version = update.version ?: return
+    FilledTonalButton(onClick = update.onOpen, modifier = Modifier.fillMaxWidth().height(CtaHeight)) {
+        Text(stringResource(R.string.start_update, version))
     }
 }

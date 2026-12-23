@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF as AndroidRectF
 import android.graphics.Typeface
 import android.text.Layout
@@ -12,6 +13,7 @@ import android.text.TextPaint
 import app.retrofilm.core.export.SignatureTooLongException
 import app.retrofilm.core.frame.FrameAspect
 import app.retrofilm.core.frame.FrameGeometry
+import app.retrofilm.core.frame.FrameLayout
 import app.retrofilm.core.frame.SignatureFitStatus
 import app.retrofilm.core.frame.SignatureMeasurer
 import app.retrofilm.core.frame.SizeF
@@ -85,6 +87,16 @@ class PaintSignatureMeasurer(
     }
 }
 
+/** Prostokąt w ułamkach (0..1) obrazu, do którego się odnosi. */
+data class FracRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    val width: Float get() = right - left
+    val height: Float get() = bottom - top
+
+    companion object {
+        val Full = FracRect(0f, 0f, 1f, 1f)
+    }
+}
+
 /** Składa ramkę (RAMKA-SPEC v2, [FrameGeometry]) i podpis na bitmapie wyjściowej. */
 @Suppress("TooManyFunctions")
 object FrameRenderer {
@@ -107,13 +119,7 @@ object FrameRenderer {
      */
     fun render(photo: Bitmap, options: FrameOptions, typeface: Typeface, colorSpaceSource: Bitmap = photo): Bitmap {
         if (!options.enabled) return plain(photo, options, colorSpaceSource)
-        val lines = linesFor(options, photo.width, photo.height, typeface)
-        val layout = if (options.outward) {
-            outwardLayout(photo, options, lines)
-        } else {
-            val side = options.fitLongSide.takeIf { it > 0 } ?: maxOf(photo.width, photo.height)
-            layoutFor(photo, options, lines, side.toFloat())
-        }
+        val layout = frameLayout(photo.width, photo.height, options, typeface)
         val w = layout.canvasWidth.roundToInt().coerceAtLeast(1)
         val h = layout.canvasHeight.roundToInt().coerceAtLeast(1)
         val out = blank(w, h, colorSpaceSource)
@@ -130,11 +136,41 @@ object FrameRenderer {
      * J: płótno dobrane tak, by okno zdjęcia miało (po zaokrągleniu) jego rozmiar – zdjęcie kopiowane 1:1, ramka
      * rośnie na zewnątrz. Układ jest liniowy w długości boku: dwa przybliżenia.
      */
-    private fun outwardLayout(photo: Bitmap, options: FrameOptions, lines: Int): app.retrofilm.core.frame.FrameLayout {
-        val first = layoutFor(photo, options, lines, maxOf(photo.width, photo.height).toFloat())
-        val grow = photo.width / first.photo.width.coerceAtLeast(1f)
+    private fun outwardLayout(w: Int, h: Int, options: FrameOptions, lines: Int): FrameLayout {
+        val first = layoutFor(SizeF(w.toFloat(), h.toFloat()), options, lines, maxOf(w, h).toFloat())
+        val grow = w / first.photo.width.coerceAtLeast(1f)
         val longSide = maxOf(first.canvasWidth, first.canvasHeight) * grow.coerceIn(1f, MAX_GROW)
-        return layoutFor(photo, options, lines, longSide)
+        return layoutFor(SizeF(w.toFloat(), h.toFloat()), options, lines, longSide)
+    }
+
+    private fun frameLayout(w: Int, h: Int, options: FrameOptions, typeface: Typeface): FrameLayout {
+        val lines = linesFor(options, w, h, typeface)
+        if (options.outward) return outwardLayout(w, h, options, lines)
+        val side = options.fitLongSide.takeIf { it > 0 } ?: maxOf(w, h)
+        return layoutFor(SizeF(w.toFloat(), h.toFloat()), options, lines, side.toFloat())
+    }
+
+    /** Miejsce zdjęcia [w]×[h] na płótnie [render] jako ułamki płótna; bez ramki całe płótno. */
+    fun photoWindow(w: Int, h: Int, options: FrameOptions, typeface: Typeface): FracRect {
+        if (!options.enabled) return FracRect.Full
+        val layout = frameLayout(w, h, options, typeface)
+        val canvasW = layout.canvasWidth.roundToInt().coerceAtLeast(1).toFloat()
+        val canvasH = layout.canvasHeight.roundToInt().coerceAtLeast(1).toFloat()
+        val p = layout.photo
+        val at = placed(w, h, AndroidRectF(p.left, p.top, p.right, p.bottom))
+        return FracRect(at.left / canvasW, at.top / canvasH, at.right / canvasW, at.bottom / canvasH)
+    }
+
+    /** Piksele płótna zajęte przez zdjęcie w oknie [rect]: całkowite, a przy różnicy zaokrąglenia rozmiar zdjęcia. */
+    private fun placed(photoW: Int, photoH: Int, rect: AndroidRectF): Rect {
+        val w = rect.width().roundToInt().coerceAtLeast(1)
+        val h = rect.height().roundToInt().coerceAtLeast(1)
+        val left = rect.left.roundToInt()
+        val top = rect.top.roundToInt()
+        if (abs(w - photoW) > SNAP_PX || abs(h - photoH) > SNAP_PX) return Rect(left, top, left + w, top + h)
+        val x = left + (w - photoW) / 2
+        val y = top + (h - photoH) / 2
+        return Rect(x, y, x + photoW, y + photoH)
     }
 
     /**
@@ -179,16 +215,11 @@ object FrameRenderer {
         1
     }
 
-    private fun layoutFor(
-        photo: Bitmap,
-        options: FrameOptions,
-        lines: Int,
-        longSide: Float
-    ): app.retrofilm.core.frame.FrameLayout {
+    private fun layoutFor(photo: SizeF, options: FrameOptions, lines: Int, longSide: Float): FrameLayout {
         val (cw, ch) = TightFrame.canvasSize(
             options.aspect,
-            photo.width.toFloat(),
-            photo.height.toFloat(),
+            photo.width,
+            photo.height,
             options.margin,
             options.drawsSignature,
             longSide,
@@ -199,7 +230,7 @@ object FrameRenderer {
         val h = ch.roundToInt().coerceAtLeast(1)
         return TightFrame.layout(
             SizeF(w.toFloat(), h.toFloat()),
-            SizeF(photo.width.toFloat(), photo.height.toFloat()),
+            photo,
             options.margin,
             options.drawsSignature,
             options.signatureScale,
@@ -207,12 +238,7 @@ object FrameRenderer {
         )
     }
 
-    private fun drawSignature(
-        canvas: Canvas,
-        layout: app.retrofilm.core.frame.FrameLayout,
-        options: FrameOptions,
-        typeface: Typeface
-    ) {
+    private fun drawSignature(canvas: Canvas, layout: FrameLayout, options: FrameOptions, typeface: Typeface) {
         val band = layout.signatureBand ?: return
         val measurer = PaintSignatureMeasurer(options.signature, typeface, options.inkColor)
         val baseSize = layout.signatureBaseSize * options.signatureScale
@@ -232,6 +258,15 @@ object FrameRenderer {
         if (!options.watermark) return base
         val out = if (base === photo || !base.isMutable) base.copy(Bitmap.Config.ARGB_8888, true) else base
         Watermark.draw(Canvas(out), AndroidRectF(0f, 0f, out.width.toFloat(), out.height.toFloat()))
+        return out
+    }
+
+    /** Znak wodny na wycinku [area] zdjęcia [w]×[h]: rysowana jest część, która wypada w tym obszarze. */
+    internal fun watermarked(part: Bitmap, area: Tile, w: Int, h: Int): Bitmap {
+        val out = if (part.isMutable) part else part.copy(Bitmap.Config.ARGB_8888, true)
+        val left = -area.x0.toFloat()
+        val top = -area.y0.toFloat()
+        Watermark.draw(Canvas(out), AndroidRectF(left, top, left + w, top + h))
         return out
     }
 
