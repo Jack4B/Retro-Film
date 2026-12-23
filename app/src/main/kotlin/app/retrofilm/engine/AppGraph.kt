@@ -14,11 +14,17 @@ import app.retrofilm.lut.PrefsLutDownloadSettings
 import app.retrofilm.lut.WorkLutPackRepository
 import app.retrofilm.settings.AppSettingsRepository
 import app.retrofilm.ui.IDENTITY_ID
+import app.retrofilm.update.GitHubUpdateSource
+import app.retrofilm.update.InstalledApp
+import app.retrofilm.update.SystemApkInstaller
+import app.retrofilm.update.UpdateManager
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Prosta fabryka zależności aplikacji (bez frameworka DI). Jedna instancja na proces. */
@@ -66,6 +72,26 @@ class AppGraph(context: Context) {
 
     /** Ustawienia aplikacji w DataStore (dynamiczne kolory). */
     val appSettings: AppSettingsRepository by lazy { AppSettingsRepository.create(context) }
+
+    /** Aktualizacje aplikacji z GitHub Releases (D8). */
+    val updates: UpdateManager by lazy {
+        val app = context.applicationContext
+        UpdateManager(
+            InstalledApp.of(app),
+            GitHubUpdateSource(),
+            SystemApkInstaller(app),
+            File(app.cacheDir, "updates"),
+            appScope
+        )
+    }
+
+    /** Sprawdzenie raz dziennie, tylko gdy włączone w Ustawieniach. */
+    fun autoCheckUpdates() {
+        appScope.launch {
+            if (!appSettings.takeUpdateCheck(System.currentTimeMillis())) return@launch
+            updates.check(appSettings.updateTesting.first() ?: updates.installed.isTesting, quiet = true)
+        }
+    }
 
     val lutDownloadSettings: PrefsLutDownloadSettings by lazy { PrefsLutDownloadSettings(context) }
 

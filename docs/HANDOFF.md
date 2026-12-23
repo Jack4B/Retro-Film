@@ -11,6 +11,13 @@ Nowe wpisy na górze. Szablon:
 - Następny krok:
 ```
 
+## 2026-12-23 – Claude (przegląd, aktualizacje w aplikacji, ustawienia w grupach; 1.2.0)
+- Faza: zlecenie Jack4B: przegląd kodu i UI/UX, optymalizacja, aktualizacja z poziomu aplikacji, krótsze Ustawienia
+- Zrobione: ostry wycinek przy powiększeniu liczony jak zapis (zamiast ROI liczonego jak osobne zdjęcie), z ramką i bez; jeden render naraz; nieudane wczytanie zdjęcia serii wraca do poprzedniego; OOM podglądu nie zamyka aplikacji; seria z błędami nadal ostrzega przy wyjściu; udostępnianie PNG/HEIC z właściwym typem; aktualizator (GitHub Releases, SHA-256, PackageInstaller); Ustawienia w 7 grupach; poprawiona nota prywatności; VERSION 1.2.0
+- PR / gałąź: `ccr-0dd79b3e-ffwulp` → `test`
+- Otwarte / P2: buildy A–S mają klucz debug, więc przejście na wydanie z CI wymaga jednej reinstalacji; `release/` w repo trzyma 68 MB APK; ostatni błąd w logu bez numeru wersji; zapis serii przez SAF na API 26–28 zapisuje tylko bieżące zdjęcie; `BackupStore.restore` nie obsługuje błędu zapisu presetów
+- Następny krok: decyzja o scaleniu i wydaniu, ocena powiększenia i aktualizacji na telefonie
+
 ## 2026-11-06 – docs ziarna S
 - Faza: uzupełnienie dokumentacji po wydaniu S / PR #151 (bez zmian w kodzie)
 - Zrobione: nowe [ZIARNO.md](ZIARNO.md) (model, suwaki, tabela wszystkich baz + URL kart, mostki PGI/Fuji/Ilford, caveat `GRAIN_CELL_MIN`); [ZIARNO-PLAN.md](ZIARNO-PLAN.md) oznaczony jako wdrożony; odnośniki w README, USTAWIENIA-I-ZOOM, CHANGELOG, CI, STAN/ALGORYTMY/PRZEGLAD/EKRANY/AUDYT, PLAN-WYDANIE-S

@@ -1,10 +1,30 @@
-# Ustawienia, diagnostyka i zoom (stan po wydaniu S)
+# Ustawienia, diagnostyka i zoom (stan 1.2.0)
 
-Krótki opis **tego, co jest w aplikacji** na gałęzi `test` po `v-test-2026-11-06-S`. Nie obejmuje funkcji niewydanych. Nazwy z `strings.xml`.
+Krótki opis **tego, co jest w aplikacji** na gałęzi `test` w wersji 1.2.0. Nie obejmuje funkcji niewydanych. Nazwy z `strings.xml`.
 
 Powiązane: [CHANGELOG-TEST-WYDANIA.md](CHANGELOG-TEST-WYDANIA.md), [ZIARNO.md](ZIARNO.md), [AUTO-KOREKTA-WORKFLOW.md](AUTO-KOREKTA-WORKFLOW.md), [PLAN-WYDANIE-L.md](PLAN-WYDANIE-L.md)–[S.md](PLAN-WYDANIE-S.md), [RAMKA-SPEC.md](RAMKA-SPEC.md).
 
-## Ustawienia → Zdjęcia → Tryb ramki (K)
+## Układ Ustawień (1.2.0)
+
+Ekran główny to lista grup bez przewijania; „Wstecz” wraca z grupy do listy, potem do aplikacji.
+
+| Grupa | Zawartość |
+|---|---|
+| **Wygląd** | motyw jasny/ciemny/systemowy, dynamiczne kolory |
+| **Zdjęcia i zapis** | tryb ramki, domyślny HDR ze zdjęcia |
+| **Filmy** | od razu ekran pobierania i miejsca |
+| **Kopia zapasowa** | eksport i przywracanie |
+| **Aktualizacje** | wersja, sprawdzenie, pobranie i instalacja, „Sprawdzaj automatycznie”, „Wersje testowe” |
+| **Diagnostyka** | log czasów, zapis na GPU |
+| **O aplikacji** | wersja, prywatność, licencje i autorzy |
+
+## Aktualizacje (1.2.0)
+
+- Źródło: GitHub Releases tego repozytorium (D8). Brane są tylko wydania z wierszem `versionCode=…` w opisie i sumą SHA-256 pliku, czyli zbudowane przez `release.yml`. Wersje testowe wydajemy więc tym samym workflow, z tagiem z myślnikiem (np. `v1.3.0-test.1`).
+- Sprawdzenie ręczne albo (domyślnie wyłączone) raz dziennie przy starcie. Pobranie i instalacja zawsze po dotknięciu i potwierdzeniu w oknie Androida.
+- Kopie podpisane innym kluczem (testowe A–S, klucz debug) system odrzuci: aplikacja pokazuje wtedy instrukcję kopia → odinstaluj → zainstaluj → przywróć.
+
+## Ustawienia → Zdjęcia i zapis → Tryb ramki (K)
 
 | Opcja | Zachowanie przy zapisie |
 |---|---|
@@ -26,20 +46,15 @@ Wszystko lokalnie; nic nie jest wysyłane z telefonu.
 
 Kopia zapasowa (osobna sekcja): ustawienia / presety / ulubione → JSON; Scal albo Zastąp.
 
-## Zoom podglądu (O → R)
+## Zoom podglądu (1.2.0)
 
-Progi: detail od **1,5×**, double-tap **2,5×**, max **6×** (`ZoomState`).
+Progi: detal od **1,5×**, dwukrotne dotknięcie **2,5×**, max **6×** (`ZoomState`).
 
-| Kontekst | Zachowanie |
-|---|---|
-| **Bez ramki**, pinch ≥ 1,5× | **ROI**: liczony widoczny wycinek (+halo), max bok 1280. `previewBase` w cache = **1280**; źródło cropu lokalnie do 2560 (R – bez pełnego 2560 w cache). |
-| **Z włączoną ramką** | ROI **wyłączone** (P). Compose skaluje bitmapę po `FrameRenderer` (zdjęcie+ramka razem). Detail zostaje na 1280 (Q). |
-| **Double-tap bez ramki** | `awaitingRoi`: brak skoku 2,5× na pełnym kadrze; jeden skok gdy wycinek gotowy (Q). |
-| **Po ROI** | Gesty **live** względem bazy wycinka (R) – pan/pinch bez czekania na rebuild; rebuild przy większej zmianie viewportu. |
-| **Wyostrzanie świadome treści przy ROI** | Twarze z **pełnego kadru**, mapowane do wycinka (R). |
-| **OOM** | Catch w `refreshPreview` → fallback 1280 (N); limity `MAX_CELLS` / `REDUCE_GROUPS_HEAVY` (O/R). |
-
-Film / LUT / kolor: bez zmian w N–R (tylko ścieżka podglądu / pamięć / UI zoom).
+- Podgląd całości (1280 px) zostaje na ekranie cały czas; Compose skaluje go razem z ramką.
+- Od 1,5× na podgląd nakładany jest **ostry wycinek** widocznej części (`PreviewDetail`, `DetailRenderer`), liczony ze zdjęcia w rozdzielczości wczytania (do 2560 px) tą samą ścieżką co zapis. Analiza, winieta, maski, halacja, promień wyostrzania i ziarno odnoszą się do całego kadru, więc wycinek wygląda jak ten sam fragment zdjęcia liczonego w tej rozdzielczości.
+- Działa z ramką i bez, także dla „Przed”. Wycinek ma 15% zapasu z każdej strony: ruch w jego granicach nic nie liczy, dalej liczone są same kafle (analiza zostaje w pamięci).
+- Maski lokalne i wyrazistość: całość liczona raz, potem tylko wycinana. Przy podglądzie maski wyostrzania wycinka nie ma.
+- Brak pamięci: powrót do podglądu całości, bez zamykania aplikacji.
 
 ## Wykończenie → Ziarno (S)
 

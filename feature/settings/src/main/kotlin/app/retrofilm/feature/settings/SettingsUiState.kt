@@ -65,7 +65,9 @@ data class SettingsUiState(
     val frameOutward: Boolean? = null,
     /** Sekcje „Kopia zapasowa” i „Diagnostyka”; `null` je ukrywa. */
     val tools: SettingsToolsState? = null,
-    /** Wersja aplikacji (BuildConfig). */
+    /** Aktualizacje aplikacji. */
+    val update: UpdateUiState = UpdateUiState(),
+    /** Wersja aplikacji (aplikacja podaje pełną nazwę zainstalowanego wydania). */
     val versionName: String = BuildConfig.APP_VERSION
 )
 

@@ -47,6 +47,7 @@
     <string name="tab_adjust">Korekty</string>
     <string name="tab_finish">Efekty</string>
     <string name="finish_reset">Wyzeruj wykończenie</string>
+    <string name="start_update">Zaktualizuj do %1$s</string>
     <string name="exit_title">Zakończyć edycję?</string>
     <string name="exit_message">Zmiany nie zostały zapisane i zostaną utracone.</string>
     <string name="exit_confirm">Zakończ</string>

@@ -49,7 +49,7 @@ enum class ToolsNotice(@StringRes val title: Int, @StringRes val body: Int) {
 @Immutable
 data class SettingsToolsState(
     val perfLogEnabled: Boolean = false,
-    /** K: „Zapis na GPU (eksperymentalny)”, domyślnie włączony (z automatycznym powrotem na CPU). */
+    /** K: „Zapis na GPU (eksperymentalny)”, domyślnie wyłączony (z automatycznym powrotem na CPU). */
     val gpuSave: Boolean = false,
     val perfLogCount: Int = 0,
     val restorePrompt: RestorePrompt? = null,
@@ -70,8 +70,7 @@ data class SettingsToolsActions(
     val onDismiss: () -> Unit = {}
 )
 
-internal fun LazyListScope.toolsSections(tools: SettingsToolsState, actions: SettingsToolsActions) {
-    item { SectionHeader(stringResource(R.string.settings_section_backup)) }
+internal fun LazyListScope.backupSection(actions: SettingsToolsActions) {
     item {
         ActionRow(
             Icons.Outlined.Save,
@@ -90,11 +89,9 @@ internal fun LazyListScope.toolsSections(tools: SettingsToolsState, actions: Set
             actions.onRestoreBackup
         )
     }
-    diagnosticsSection(tools, actions)
 }
 
-private fun LazyListScope.diagnosticsSection(tools: SettingsToolsState, actions: SettingsToolsActions) {
-    item { SectionHeader(stringResource(R.string.settings_section_diagnostics)) }
+internal fun LazyListScope.diagnosticsSection(tools: SettingsToolsState, actions: SettingsToolsActions) {
     item {
         SwitchRow(
             checked = tools.perfLogEnabled,

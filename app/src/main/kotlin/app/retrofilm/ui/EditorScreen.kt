@@ -266,7 +266,7 @@ private fun RowScope.EditorActions(
 }
 
 @Composable
-@Suppress("LongMethod", "CyclomaticComplexMethod") // O: ROI + zoom viewport
+@Suppress("LongMethod", "CyclomaticComplexMethod") // układ i gesty podglądu, bez logiki
 private fun PreviewPane(state: MainState, showBefore: Boolean, mode: PreviewMode, modifier: Modifier) {
     val cropMode = mode.crop
     val zoom = remember { ZoomState() }
@@ -314,28 +314,17 @@ private fun PreviewPane(state: MainState, showBefore: Boolean, mode: PreviewMode
     ) {
         if (shown != null) {
             val layer = Modifier.fillMaxSize().graphicsLayer {
-                val awaitingRoi =
-                    zoom.isDetailed && !state.frame.enabled && !state.previewRoiActive
-                val z = composeZoomLayer(
-                    state.previewRoiActive,
-                    zoom.scale,
-                    zoom.offset.x,
-                    zoom.offset.y,
-                    awaitingRoi = awaitingRoi,
-                    roiBaseScale = state.previewRoiBaseScale,
-                    roiBaseOffsetX = state.previewRoiBaseOffsetX,
-                    roiBaseOffsetY = state.previewRoiBaseOffsetY
-                )
-                scaleX = z.scale
-                scaleY = z.scale
-                translationX = z.offsetX
-                translationY = z.offsetY
+                scaleX = zoom.scale
+                scaleY = zoom.scale
+                translationX = zoom.offset.x
+                translationY = zoom.offset.y
             }
+            val patch = state.detail.patch?.takeIf { it.base === state.preview }
             Image(
                 bitmap = shown.asImageBitmap(),
                 contentDescription = cd,
                 contentScale = ContentScale.Fit,
-                modifier = layer
+                modifier = layer.detailPatch(patch, showBefore, Dim(shown.width, shown.height))
             )
             state.maskOverlay?.let { MaskOverlayImage(it, shown.width, shown.height, layer) }
         }

@@ -47,6 +47,13 @@ object FloatExport {
     /** Wyrazistość korekt i podgląd maski wyostrzania wymagają osobnych przebiegów (inna analiza pasów). */
     private fun canFuse(first: Adjustments, finishing: Adjustments) = first.clarity == 0f && !finishing.sharpMaskPreview
 
+    /** Czy cały wygląd [adj] liczy się jednym przebiegiem (wtedy da się policzyć sam wycinek, [DetailRenderer]). */
+    internal fun singlePass(adj: Adjustments): Boolean {
+        val first = adj.corrections()
+        val finishing = adj.finishing()
+        return first.masks.isEmpty() && (finishing.isNeutral || canFuse(first, finishing))
+    }
+
     /**
      * Korekty + LUT + wykończenie na bitmapie roboczej ([working]); wynik nowa bitmapa (wejście bez zmian).
      * [fracOut] (PNG 16) = ułamki kanałów ostatniego etapu zamiast ditheringu (~10 bitów precyzji).

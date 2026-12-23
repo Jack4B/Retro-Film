@@ -42,16 +42,32 @@ internal object StripPipeline {
         faces: List<FaceBox> = emptyList(),
         io: StripIo = StripIo.Default
     ): Bitmap {
+        val t0 = System.nanoTime()
+        val plans = plans(src, adj, deband, faces, io)
+        PipelineStats.analysisMs = (System.nanoTime() - t0) / NANOS_PER_MS
+        return window(src, adj, plans, Tile(0, 0, src.width, src.height), io)
+    }
+
+    /** Analiza całego obrazu; można jej użyć dla wielu wycinków [window] tego samego źródła i korekt. */
+    fun plans(src: Bitmap, adj: Adjustments, deband: Boolean, faces: List<FaceBox>, io: StripIo): StripPlans =
+        StripAnalysis(src, adj, deband, faces, io.finish, io.stage).plans()
+
+    /**
+     * Przetwarza tylko obszar [area] obrazu [src]; wynik ma jego rozmiar i te same piksele, które w tym miejscu dałby
+     * pełny przebieg (analiza, winieta, maski w niskiej rozdzielczości i ziarno liczone względem całego obrazu, zapas
+     * kafli czytany spoza obszaru).
+     */
+    fun window(src: Bitmap, adj: Adjustments, plans: StripPlans, area: Tile, io: StripIo): Bitmap {
         val w = src.width
         val h = src.height
-        val t0 = System.nanoTime()
-        val plans = StripAnalysis(src, adj, deband, faces, io.finish, io.stage).plans()
         val t1 = System.nanoTime()
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val areaW = area.x1 - area.x0
+        val areaH = area.y1 - area.y0
+        val out = Bitmap.createBitmap(areaW, areaH, Bitmap.Config.ARGB_8888)
         val columns = io.fracIn == null && io.fracOut == null
         val layout = StripBudget.layout(
-            w,
-            h,
+            areaW,
+            areaH,
             plans,
             io.finish ?: adj,
             io.budget ?: StripBudget.bytes(),
@@ -59,23 +75,22 @@ internal object StripPipeline {
         )
         val core = layout.core
         val tiles = layout.tilesX
-        val coreW = (w + tiles - 1) / tiles
-        val tileW = StripBudget.tileWidth(w, tiles, plans.halo)
-        val chunks = (h + core - 1) / core * tiles
+        val coreW = (areaW + tiles - 1) / tiles
+        val capacity = min(w, coreW + 2 * plans.halo) * min(h, core + 2 * plans.halo)
+        val chunks = (areaH + core - 1) / core * tiles
         val done = java.util.concurrent.atomic.AtomicInteger()
         Parallel.forEach(
             chunks,
-            { StripWorker(adj, plans, ImageSize(w, h), tileW * min(h, core + 2 * plans.halo), io) },
+            { StripWorker(adj, plans, ImageSize(w, h), capacity, io) },
             layout.threads
         ) { worker, chunk ->
-            val row = chunk / tiles
-            val col = chunk % tiles
-            val y = row * core
-            val x = col * coreW
-            worker.run(src, out, Tile(x, y, min(w, x + coreW), min(h, y + core)))
-            io.progress?.tiles(done.incrementAndGet(), chunks)
+            if (io.active()) {
+                val y = area.y0 + chunk / tiles * core
+                val x = area.x0 + chunk % tiles * coreW
+                worker.run(src, out, Tile(x, y, min(area.x1, x + coreW), min(area.y1, y + core)), area)
+                io.progress?.tiles(done.incrementAndGet(), chunks)
+            }
         }
-        PipelineStats.analysisMs = (t1 - t0) / NANOS_PER_MS
         PipelineStats.stripsMs = (System.nanoTime() - t1) / NANOS_PER_MS
         return out
     }
@@ -207,8 +222,11 @@ internal class StripWorker(
     private val debandScratch = if (plans.debandRadius > 0) Deband.Scratch(capacity) else null
     private var firstCol = 0
 
-    /** Przetwarza kafel [t] obrazu [src] (z zapasem [StripPlans.halo] w obu osiach) i zapisuje rdzeń do [out]. */
-    fun run(src: Bitmap, out: Bitmap, t: Tile) {
+    /**
+     * Przetwarza kafel [t] obrazu [src] (z zapasem [StripPlans.halo] w obu osiach) i zapisuje rdzeń do [out], którego
+     * lewy górny róg to początek obszaru [area].
+     */
+    fun run(src: Bitmap, out: Bitmap, t: Tile, area: Tile) {
         val a = max(0, t.y0 - plans.halo)
         val b = min(h, t.y1 + plans.halo)
         val xa = max(0, t.x0 - plans.halo)
@@ -249,7 +267,10 @@ internal class StripWorker(
         } else {
             quantize(core, coreCount, t.y0, io.dither)
         }
-        synchronized(out) { out.setPixels(ints, core + (t.x0 - xa), w, t.x0, t.y0, t.x1 - t.x0, t.y1 - t.y0) }
+        val first = core + (t.x0 - xa)
+        synchronized(out) {
+            out.setPixels(ints, first, w, t.x0 - area.x0, t.y0 - area.y0, t.x1 - t.x0, t.y1 - t.y0)
+        }
     }
 
     private fun span(firstRow: Int) = PixelSpan(w, firstRow, h, firstCol, fullW)
@@ -348,9 +369,11 @@ internal class StripIo(
     /** Limit pamięci buforów pasów (H); null = [StripBudget.bytes]. */
     val budget: Long? = null,
     /** Sesja zapisu raportująca ukończone kafle (J); null = podgląd. */
-    val progress: SaveProgress? = null
+    val progress: SaveProgress? = null,
+    /** Czy wynik jest jeszcze potrzebny; `false` pomija pozostałe kafle (podgląd nieaktualny po nowej zmianie). */
+    val active: () -> Boolean = { true }
 ) {
-    fun copyWith(budget: Long) = StripIo(fracIn, fracOut, stage, dither, finish, budget, progress)
+    fun copyWith(budget: Long) = StripIo(fracIn, fracOut, stage, dither, finish, budget, progress, active)
 
     companion object {
         val Default = StripIo()

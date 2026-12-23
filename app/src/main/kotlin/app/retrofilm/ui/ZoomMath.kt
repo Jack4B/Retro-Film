@@ -1,5 +1,9 @@
 package app.retrofilm.ui
 
+import app.retrofilm.pipeline.FracRect
+import app.retrofilm.pipeline.Tile
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -17,7 +21,7 @@ internal data class PhotoRect(val left: Int, val top: Int, val right: Int, val b
 
 /**
  * Skala podglądu względem rozmiaru zapisywanego zdjęcia i geometria widocznego wycinka przy pinch-zoom
- * (O: ROI zamiast pełnego 2560).
+ * (ostry detal liczony tylko dla widocznej części, [PreviewDetail]).
  */
 internal object ZoomMath {
     private const val PERCENT = 100f
@@ -92,42 +96,32 @@ internal object ZoomMath {
         )
     }
 
-    fun expand(r: PhotoRect, halo: Int, photoW: Int, photoH: Int): PhotoRect = PhotoRect(
-        (r.left - halo).coerceAtLeast(0),
-        (r.top - halo).coerceAtLeast(0),
-        (r.right + halo).coerceAtMost(photoW),
-        (r.bottom + halo).coerceAtMost(photoH)
-    )
-}
-
-/**
- * P/R: jak Compose graphicsLayer ma skalować podgląd.
- * Bez ROI: pinch na całej bitmapie (zdjęcie+ramka). Z ROI: gesty względem bazy wycinka (live, bez rebuild).
- */
-internal data class ComposeZoomLayer(val scale: Float, val offsetX: Float, val offsetY: Float)
-
-/**
- * [awaitingRoi] – Q: identity aż pierwszy ROI (jeden skok).
- * [roiActive] – R: scale/offset względem [roiBaseScale]/[roiBaseOffset*], nie hard identity
- * (pan/pinch na bitmapie ROI od razu; rebuild tylko gdy viewport się znacznie zmieni).
- */
-@Suppress("LongParameterList")
-internal fun composeZoomLayer(
-    roiActive: Boolean,
-    scale: Float,
-    offsetX: Float,
-    offsetY: Float,
-    awaitingRoi: Boolean = false,
-    roiBaseScale: Float = 1f,
-    roiBaseOffsetX: Float = 0f,
-    roiBaseOffsetY: Float = 0f
-): ComposeZoomLayer = when {
-    awaitingRoi -> ComposeZoomLayer(1f, 0f, 0f)
-
-    roiActive -> {
-        val base = roiBaseScale.coerceAtLeast(1f)
-        ComposeZoomLayer(scale / base, offsetX - roiBaseOffsetX, offsetY - roiBaseOffsetY)
+    /**
+     * Część zdjęcia (ułamki 0..1) widoczna przy widoku [vp], gdy na ekranie jest płótno [canvas], a zdjęcie zajmuje na
+     * nim okno [window]; `null`, gdy widać samą ramkę. [margin] jak w [visiblePhotoRect].
+     */
+    fun visiblePart(canvas: Dim, vp: ZoomViewport, window: FracRect, margin: Float): FracRect? {
+        if (canvas.isEmpty || window.width <= 0f || window.height <= 0f) return null
+        val r = visiblePhotoRect(
+            canvas.w,
+            canvas.h,
+            vp.viewW,
+            vp.viewH,
+            vp.scale,
+            vp.offsetX,
+            vp.offsetY,
+            margin
+        )
+        fun x(px: Int) = ((px.toFloat() / canvas.w - window.left) / window.width).coerceIn(0f, 1f)
+        fun y(px: Int) = ((px.toFloat() / canvas.h - window.top) / window.height).coerceIn(0f, 1f)
+        return FracRect(x(r.left), y(r.top), x(r.right), y(r.bottom)).takeIf { it.width > 0f && it.height > 0f }
     }
 
-    else -> ComposeZoomLayer(scale, offsetX, offsetY)
+    /** Piksele obrazu [size] pokrywające ułamek [part] (zaokrąglone na zewnątrz). */
+    fun pixels(part: FracRect, size: Dim): Tile = Tile(
+        floor(part.left * size.w).toInt().coerceIn(0, size.w - 1),
+        floor(part.top * size.h).toInt().coerceIn(0, size.h - 1),
+        ceil(part.right * size.w).toInt().coerceIn(1, size.w),
+        ceil(part.bottom * size.h).toInt().coerceIn(1, size.h)
+    )
 }

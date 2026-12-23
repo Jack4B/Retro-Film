@@ -9,19 +9,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.FilterVintage
-import androidx.compose.material.icons.outlined.HdrOn
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -36,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -50,9 +44,9 @@ import app.retrofilm.core.ui.ThemeMode
 private val MinTouch = 48.dp
 
 /**
- * Ekran Ustawienia (trasa [SettingsRoutes.SETTINGS]). Bezstanowy: stan w [state], akcje przez callbacki.
+ * Ekran Ustawienia (trasa [SettingsRoutes.SETTINGS]): lista grup albo zawartość jednej ([group]). Bezstanowy: stan w
+ * [state], akcje przez callbacki; „Wstecz” z grupy obsługuje wywołujący ([onBack]).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     state: SettingsUiState,
@@ -61,88 +55,44 @@ fun SettingsScreen(
     onOpenFilters: () -> Unit,
     onOpenLicense: (ThirdPartyLicense) -> Unit,
     modifier: Modifier = Modifier,
+    group: SettingsGroup? = null,
+    onOpenGroup: (SettingsGroup) -> Unit = {},
     onThemeModeChange: (ThemeMode) -> Unit = {},
     onDefaultHdrChange: (Boolean) -> Unit = {},
     onFrameOutwardChange: (Boolean) -> Unit = {},
-    toolsActions: SettingsToolsActions = SettingsToolsActions()
+    toolsActions: SettingsToolsActions = SettingsToolsActions(),
+    updateActions: UpdateActions = UpdateActions()
 ) {
     state.tools?.let { ToolsDialogs(it, toolsActions) }
     Scaffold(
         modifier = modifier,
-        topBar = { SettingsTopBar(stringResource(R.string.settings_title), onBack) }
+        topBar = { SettingsTopBar(stringResource(group?.title ?: R.string.settings_title), onBack) }
     ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = padding.calculateTopPadding(),
-                bottom = padding.calculateBottomPadding() + 16.dp
-            )
-        ) {
-            item { SectionHeader(stringResource(R.string.settings_section_appearance)) }
-            state.themeMode?.let { mode -> item { ThemeModeRow(mode, onThemeModeChange) } }
-            if (state.dynamicColorSupported) {
-                item { DynamicColorRow(state.dynamicColor, onDynamicColorChange) }
-            }
-            if (state.defaultHdrFromPhoto != null || state.frameOutward != null) {
-                item { SectionHeader(stringResource(R.string.settings_section_photos)) }
-            }
-            state.defaultHdrFromPhoto?.let { hdr ->
-                item {
-                    SwitchRow(
-                        checked = hdr,
-                        onChange = onDefaultHdrChange,
-                        title = R.string.settings_hdr_default,
-                        subtitle = R.string.settings_hdr_default_subtitle,
-                        modifier = Modifier.testTag("settings-hdr-default"),
-                        icon = { Icon(Icons.Outlined.HdrOn, contentDescription = null) }
-                    )
+        // osobna lista (i jej przewinięcie) dla każdej grupy
+        key(group) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    top = padding.calculateTopPadding(),
+                    bottom = padding.calculateBottomPadding() + 16.dp
+                )
+            ) {
+                when (group) {
+                    null -> groupList(state, onOpenGroup, onOpenFilters)
+                    SettingsGroup.Appearance -> appearanceSection(state, onThemeModeChange, onDynamicColorChange)
+                    SettingsGroup.Photos -> photosSection(state, onDefaultHdrChange, onFrameOutwardChange)
+                    SettingsGroup.Backup -> backupSection(toolsActions)
+                    SettingsGroup.Updates -> updateSection(state.versionName, state.update, updateActions)
+                    SettingsGroup.Diagnostics -> state.tools?.let { diagnosticsSection(it, toolsActions) }
+                    SettingsGroup.About -> aboutSection(state.versionName, onOpenLicense)
                 }
-            }
-            state.frameOutward?.let { outward -> item { FrameModeRow(outward, onFrameOutwardChange) } }
-            item { SectionHeader(stringResource(R.string.settings_section_filters)) }
-            item {
-                NavRow(
-                    title = stringResource(R.string.settings_filters),
-                    subtitle = stringResource(R.string.settings_filters_subtitle),
-                    icon = { Icon(Icons.Outlined.FilterVintage, contentDescription = null) },
-                    onClick = onOpenFilters
-                )
-            }
-            state.tools?.let { toolsSections(it, toolsActions) }
-            item { SectionHeader(stringResource(R.string.settings_section_licenses)) }
-            items(ThirdPartyLicense.entries, key = { it.name }) { lic ->
-                NavRow(
-                    title = stringResource(lic.title),
-                    subtitle = "${lic.author} · ${lic.license}",
-                    icon = { Icon(Icons.Outlined.Description, contentDescription = null) },
-                    onClick = { onOpenLicense(lic) },
-                    clickLabel = stringResource(R.string.settings_show_license)
-                )
-            }
-            item { SectionHeader(stringResource(R.string.settings_section_privacy)) }
-            item {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.settings_privacy_note)) },
-                    leadingContent = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)
-                )
-            }
-            item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
-            item {
-                ListItem(
-                    modifier = Modifier.semantics(mergeDescendants = true) {},
-                    headlineContent = { Text(stringResource(R.string.settings_version)) },
-                    supportingContent = { Text(state.versionName) },
-                    leadingContent = { Icon(Icons.Outlined.Info, contentDescription = null) },
-                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)
-                )
             }
         }
     }
 }
 
 @Composable
-private fun ThemeModeRow(selected: ThemeMode, onChange: (ThemeMode) -> Unit) {
+internal fun ThemeModeRow(selected: ThemeMode, onChange: (ThemeMode) -> Unit) {
     val options = listOf(
         ThemeMode.System to R.string.settings_theme_system,
         ThemeMode.Dark to R.string.settings_theme_dark,
@@ -164,7 +114,7 @@ private fun ThemeModeRow(selected: ThemeMode, onChange: (ThemeMode) -> Unit) {
 }
 
 @Composable
-private fun FrameModeRow(outward: Boolean, onChange: (Boolean) -> Unit) {
+internal fun FrameModeRow(outward: Boolean, onChange: (Boolean) -> Unit) {
     val options = listOf(
         Triple(true, R.string.settings_frame_outward, "frame-mode-outward"),
         Triple(false, R.string.settings_frame_original, "frame-mode-original")
@@ -192,7 +142,7 @@ private fun FrameModeRow(outward: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun DynamicColorRow(checked: Boolean, onChange: (Boolean) -> Unit) = SwitchRow(
+internal fun DynamicColorRow(checked: Boolean, onChange: (Boolean) -> Unit) = SwitchRow(
     checked,
     onChange,
     R.string.settings_dynamic_color,
@@ -230,11 +180,12 @@ internal fun NavRow(
     subtitle: String,
     icon: @Composable () -> Unit,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     clickLabel: String? = null
 ) {
     val label = clickLabel ?: stringResource(R.string.settings_open)
     ListItem(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = MinTouch)
             .clickable(onClickLabel = label, role = Role.Button, onClick = onClick),
